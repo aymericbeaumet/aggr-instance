@@ -1,0 +1,299 @@
+<div id="readability-page-1" class="page"><div>
+            
+<article>
+  <header>
+  <h2>The State of Allocators in 2026 - Finally Stabilised! </h2>
+  <em>Now that custom allocators are stabilised, what can we do with them?</em>
+  <br>
+  
+  <small>rust</small> <small>2026-11-24</small>
+  
+  </header>
+  <section>
+    <p>It's only been a couple of months since <a href="https://cetra3.github.io/blog/state-of-allocators-2026-part-2">the last article</a>, and I am pleased to see that, after 10 years of limbo, allocators have finally been stabilised! While it <em>feels</em> like the never type did steal a bit of thunder, rust <code>1.100</code> was nonetheless a <a rel="external" href="https://blog.rust-lang.org/2026/11/12/Rust-1.100.0/"><strong>monumental</strong> release</a>. Congratulations on the team that shepherded this through.</p>
+<p>So, now we have an MVP of the allocator API, what can we do with it? What does it get us besides closer feature parity with other system languages like C++ &amp; Zig?</p>
+<p>In this article I'll step through a few use cases that might be handy to the layman rust programmer, so hopefully you can see the benefit.</p>
+<h2 id="allocators-can-adjust-when-memory-is-freed">Allocators can adjust when memory is freed</h2>
+<p>This was one of the leading cases for custom allocation. Dropping in rust is not free. There has been prior art in actually moving <a rel="external" href="https://abrams.cc/rust-dropping-things-in-another-thread/">memory to a dedicated thread to <code>Drop</code></a> highly nested structures. This is actually only half a solution. You're still paying for the deallocation call costs, just it's not in the hot path anymore.</p>
+<p>Instead, what if we knew that we would have a period of time in our code, where we're going to allocate a lot of stuff, do something with it, and then free everything? A good example of this is a web request, or a database query.</p>
+<p>A request comes in, fills in some data structures, and then when the request finishes, the memory isn't needed anymore so it's dropped. This sort of "burst" pattern of allocation, where you allocate a lot up front, and then tear things down all at once at the end, is quite common.</p>
+<p>For this we can use a bump allocator: reserve a big block of memory, and allocate from that, rather than paying the cost of talking to the system allocator for every allocation. Think of it like the <a rel="external" href="https://doc.rust-lang.org/std/io/struct.BufReader.html"><code>BufReader</code></a> and <a rel="external" href="https://doc.rust-lang.org/std/io/struct.BufWriter.html"><code>BufWriter</code></a> of std io, rather than make repeated syscalls to fetch data, we can <em>buffer</em> that data in a big block, so that we can reduce the overhead considerably.</p>
+<p>You want more memory? Just check if the size fits in our block, return that slice, increment our counter (bump!), and we're done. We can add more blocks as well, if we run out. This makes allocations very cheap, we don't need to keep much state around besides from a counter.</p>
+<p>The downsides of this approach is when we come to <em>deallocate</em> memory. We don't keep track around where individual allocations are made. However, this actually solves our <em>drop takes a long time</em> problem, since we can just deallocate everything all at once.</p>
+<p>Essentially if the impl of the bump allocator is:</p>
+<pre><code data-language="rust">const SIZE: usize = 32 * 1024 * 1024;
+const LAYOUT: Layout = Layout::new::&lt;[u8; SIZE]&gt;();
+
+struct Bump {
+    // one big 32MiB block from the global allocator
+    data: NonNull&lt;u8&gt;,
+    // how much of it we've handed out
+    used: Cell&lt;usize&gt;,
+}
+
+impl Bump {
+    fn new() -&gt; Self {
+        let data = Global.allocate(LAYOUT).expect("out of memory").cast::&lt;u8&gt;();
+        Bump { data, used: Cell::new(0) }
+    }
+}
+
+impl Drop for Bump {
+    fn drop(&amp;mut self) {
+        // hand the whole block back in one go
+        unsafe { Global.deallocate(self.data, LAYOUT) }
+    }
+}
+
+unsafe impl Allocator for &amp;Bump {
+    fn allocate(&amp;self, layout: Layout) -&gt; Result&lt;NonNull&lt;[u8]&gt;, AllocError&gt; {
+        // where we are in memory
+        let data = self.data.as_ptr();
+
+        // how much we've used of `data` already
+        let used = self.used.get();
+
+        // given the requested alignment, how many bytes do we need past `data` + `used`
+        let alignment_padding = data.wrapping_add(used).align_offset(layout.align());
+
+        let start = used + alignment_padding;
+        let end = start + layout.size();
+
+        if end &lt;= SIZE {
+            // bump!
+            self.used.set(end);
+            let ptr = unsafe { NonNull::new_unchecked(data.add(start)) };
+            return Ok(NonNull::slice_from_raw_parts(ptr, layout.size()));
+        }
+
+        // an actual bump allocator would grab another block here
+        Err(AllocError)
+    }
+
+    unsafe fn deallocate(&amp;self, _ptr: NonNull&lt;u8&gt;, _layout: Layout) {
+        // deliberately a no-op!
+    }
+}</code></pre>
+<p>Then we can use it like so:</p>
+<pre><code data-language="rust">struct Node&lt;'a&gt; {
+    value: u64,
+    parent: Option&lt;&amp;'a Node&lt;'a&gt;&gt;,
+}
+
+// our bump allocator
+let bump = Bump::new();
+
+// leak here gives us a ref tied to the arena, the memory still goes when we drop our allocator
+let mut leaf: &amp;Node = Box::leak(Box::new_in(Node { value: 0, parent: None }, &amp;bump));
+
+for i in 1..1_000_000 {
+    leaf = Box::leak(Box::new_in(Node { value: i, parent: Some(leaf) }, &amp;bump));
+}
+
+// this takes virtually no time at all!
+drop(bump);</code></pre>
+<p>There are a few tradeoffs for doing things like this in a bump allocator, and not <em>every</em> allocation is going to benefit. Hence why it's important to be able to adjust our allocation strategy locally rather than just globally. However, an astute reader might notice that, if we are bumping large swathes of memory, this is going to possibly cause our memory usage to increase considerably. Well, that brings us to our next section: memory accounting.</p>
+<h2 id="allocators-can-let-us-know-how-much-memory-they-re-using">Allocators can let us know how much memory they're using</h2>
+<p>The next challenge that can be solved by custom allocators is knowing <em>how much</em> memory particular sections of code is being used. I.e, memory accounting. The key here is that, we can use existing allocators, and sprinkle in some extra bookkeeping to keep a pretty accurate ledger.</p>
+<p>There are a number of use cases that accounting can shape the behaviour of code. Say you have a cache of objects, and you want to set a threshold above which, we start evicting entries. Or say you want to do an external sort, but you don't know how big your data structures are at the start, but you want to use up as <em>much</em> memory as possible. Or maybe you are wanting to place a limit on a code sandbox, because it's sharing resources with other sandboxes.</p>
+<p>What you can do is wrap an allocator, with a custom accounting layer, and use this to drive your decisions. I.e, here is a very trivial example:</p>
+<pre><code data-language="rust">struct AccountedAllocator&lt;A: Allocator&gt; {
+    inner: A,
+    allocated: AtomicUsize,
+}
+
+impl&lt;A: Allocator&gt; AccountedAllocator&lt;A&gt; {
+    fn new(inner: A) -&gt; Self {
+        Self { inner, allocated: AtomicUsize::new(0) }
+    }
+
+    fn allocated(&amp;self) -&gt; usize {
+        self.allocated.load(Ordering::Relaxed)
+    }
+}
+
+unsafe impl&lt;A: Allocator&gt; Allocator for &amp;AccountedAllocator&lt;A&gt; {
+    fn allocate(&amp;self, layout: Layout) -&gt; Result&lt;NonNull&lt;[u8]&gt;, AllocError&gt; {
+        // pass the allocation through, and count it if it succeeded
+        let ptr = self.inner.allocate(layout)?;
+        self.allocated.fetch_add(layout.size(), Ordering::Relaxed);
+        Ok(ptr)
+    }
+
+    unsafe fn deallocate(&amp;self, ptr: NonNull&lt;u8&gt;, layout: Layout) {
+        unsafe { self.inner.deallocate(ptr, layout) };
+        self.allocated.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+}</code></pre>
+<p>Then we can wrap the global allocator, and see how much our cache is using:</p>
+<pre><code data-language="rust">let accounted = AccountedAllocator::new(Global);
+
+let mut cache: Vec&lt;u8, _&gt; = Vec::new_in(&amp;accounted);
+
+cache.extend_from_slice(&amp;[0; 1024]);
+// cache is using 1024 bytes
+println!("cache is using {} bytes", accounted.allocated());
+
+cache.extend_from_slice(&amp;[0; 4096]);
+// cache is using 5120 bytes
+println!("cache is using {} bytes", accounted.allocated());
+
+drop(cache);
+// cache is using 0 bytes
+println!("cache is using {} bytes", accounted.allocated());</code></pre><h3 id="shameless-plug-the-thresher-crate">Shameless Plug: the Thresher crate</h3>
+<p>Now, a single atomic, while is great for an example, does have some perf overhead. So, one of the crates that I have created, while keeping in mind performance, is <a rel="external" href="https://github.com/cetra3/thresher"><code>thresher</code></a>: an accounting allocator with a callback on threshold. It uses a combined "local" task/thread and "global" counter to avoid atomic contention, feeding back in every 64KiB of allocation.</p>
+<p><a rel="external" href="https://github.com/cetra3/thresher"><code>thresher</code></a> gets its name from the <em>cutest</em> shark: the <a rel="external" href="https://en.wikipedia.org/wiki/Thresher_shark">Thresher Shark</a>.</p>
+<p>Now, what you can do with <a rel="external" href="https://github.com/cetra3/thresher"><code>thresher</code></a> is, use it to trigger callbacks when allocations are hit:</p>
+<pre><code data-language="rust">let thresher = Thresher::new();
+thresher.set_callback_threshold(100 * 1024 * 1024);
+thresher.set_callback(|allocation| {
+    println!("Threshold reached! Allocated: {} bytes", allocation);
+});
+
+// This is what we're adding to our vec each loop
+let bytes = vec![0u8; 10 * 1024 * 1024];
+
+// The vec allocates through the handle, so its buffer counts towards the
+// threshold. `bytes` above uses the global allocator and is not counted
+let mut vec = Vec::&lt;u8, _&gt;::new_in(thresher.handle());
+
+for i in 0..10 {
+    println!("Loop {i}, Vec Capacity: {}", vec.capacity());
+    vec.extend(&amp;bytes);
+}</code></pre>
+<p>This prints out what you'd expect:</p>
+<pre><code data-language="plain">Loop 0, Vec Capacity: 0
+Loop 1, Vec Capacity: 10485760
+Loop 2, Vec Capacity: 20971520
+Loop 3, Vec Capacity: 41943040
+Loop 4, Vec Capacity: 41943040
+Loop 5, Vec Capacity: 83886080
+Loop 6, Vec Capacity: 83886080
+Loop 7, Vec Capacity: 83886080
+Loop 8, Vec Capacity: 83886080
+Threshold reached! Allocated: 167772160 bytes
+Loop 9, Vec Capacity: 167772160</code></pre>
+<p>One production use case, is that we're using <a rel="external" href="https://github.com/cetra3/thresher"><code>thresher</code></a> on <a rel="external" href="https://pydantic.dev/logfire">logfire</a> to provide us heap profiles of our rust services when memory hits a configured threshold. I did a deep dive into heap profiles and why they are extremely useful in an older blog: <a href="https://cetra3.github.io/blog/a-tale-of-two-lengths/">a tale of two lengths</a>. In thresher you can find a <a rel="external" href="https://github.com/cetra3/thresher/blob/main/examples/jemalloc.rs">jemalloc example</a> where you can instrument this yourself!</p>
+<p>OK so we can control memory when it is dropped, we can use memory accounting to know how much memory we're using, what's left? How about where it goes?</p>
+<h2 id="allocators-can-control-where-memory-lives">Allocators can control where memory lives</h2>
+<p>This is probably the more esoteric of the 3 examples I wanted to give. There are some situations where you actually need to control where the memory lives, and sometimes by doing some allocation tricks you can get better performance out.</p>
+<h3 id="allocating-on-the-stack">Allocating on the stack</h3>
+<p>One example would be what <a rel="external" href="https://github.com/smallvec/smallvec"><code>smallvec</code></a> and friends do. Instead of going straight to the heap to allocate things, they have a small amount that lives on the stack, and <em>only</em> if allocations go above a certain size, then do they write to the heap.</p>
+<p>While <code>smallvec</code> is more battle tested, here is some example code about how you could do this with the allocator API:</p>
+<pre><code data-language="rust">const SIZE: usize = 8192;
+
+struct SmallStack {
+    // store the first 8KiB on the stack
+    data: UnsafeCell&lt;[MaybeUninit&lt;u8&gt;; SIZE]&gt;,
+    // how much we've already allocated on our stack
+    used: Cell&lt;usize&gt;,
+}
+
+impl SmallStack {
+    fn new() -&gt; Self {
+        Self {
+            data: UnsafeCell::new([MaybeUninit::uninit(); SIZE]),
+            used: Cell::new(0),
+        }
+    }
+}
+
+unsafe impl Allocator for &amp;SmallStack {
+    fn allocate(&amp;self, layout: Layout) -&gt; Result&lt;NonNull&lt;[u8]&gt;, AllocError&gt; {
+        // where we are in memory
+        let data = self.data.get().cast::&lt;u8&gt;();
+
+        // how much we've used of `data` already
+        let used = self.used.get();
+
+        // given the requested alignment, how many bytes do we need past `data` + `used`
+        let alignment_padding = data.wrapping_add(used).align_offset(layout.align());
+
+        let start = used + alignment_padding;
+        let end = start + layout.size();
+
+        // if we have enough on our local stack:
+        if end &lt;= SIZE {
+            self.used.set(end);
+            let ptr = unsafe { NonNull::new_unchecked(data.add(start)) };
+            Ok(NonNull::slice_from_raw_parts(ptr, layout.size()))
+        } else {
+            // otherwise allocate on the standard heap
+            Global.allocate(layout)
+        }
+    }
+
+    unsafe fn deallocate(&amp;self, ptr: NonNull&lt;u8&gt;, layout: Layout) {
+        let data = self.data.get().addr();
+
+        // if this isn't an address in our data
+        if !(data..data + SIZE).contains(&amp;ptr.as_ptr().addr()) {
+            unsafe { Global.deallocate(ptr, layout) };
+        }
+    }
+}</code></pre>
+<p>Then we can use our toy stack first allocator:</p>
+<pre><code data-language="rust">// needs to live longer than our vec
+let stack = SmallStack::new();
+
+let mut vec: Vec&lt;u32, _&gt; = Vec::new_in(&amp;stack);
+
+// fits in our stack data buffer
+for i in 0..32 {
+    vec.push(i);
+}
+
+// will eventually spill to the heap
+for i in 32..10_000 {
+    vec.push(i);
+}</code></pre>
+<p>Et voila! We have smaller allocations on the stack and then push to the heap as needed. This can give some good performance boosts.</p>
+<h3 id="allocating-with-stronger-alignment">Allocating with stronger alignment</h3>
+<p>Normally when you align memory allocations, this is based upon the thing that is being allocated for. I.e, is it a <code>u64</code>? align to 8 bytes or a <code>u32</code>? align to 4. If it's not correctly aligned, this can cause undefined behaviour and all sorts. You notice in both the bump and small stack example I had to do some shenanigans to find the next appropriately aligned address. However, there is <em>some</em> scenarios where the alignment of memory is external to what is being allocated.</p>
+<p>In linux, when you read anything from disk via standard syscalls, you are <em>usually</em> reading from the kernel's page cache. I.e, the spare memory the kernel has around to make things transparently fast. Most of the time that is fine, but there are some times when you want to bypass it.</p>
+<p>I.e, there is a <a rel="external" href="https://github.com/kubernetes/kubernetes/issues/43916"><strong>long</strong> standing bug in kubernetes</a> that can cause pod eviction if you are using the page cache. Or: if you are doing your own caching layer, sometimes it doesn't make sense to double up on memory devoted to caching files.</p>
+<p>So, there is a bailout provided, in the guise of <code>O_DIRECT</code> that allows you to <em>directly</em> access files from the file system. However: one of the requirements of using this flag is that you are reading or writing into memory that is aligned to the device's logical block size. This is <em>usually</em> a multiple of 512, but can be less or more depending on the hardware.</p>
+<p>The implementation of a block aligned allocator is pretty simple, here's one where we just hardset it to <code>4096</code>:</p>
+<pre><code data-language="rust">#[derive(Clone, Copy)]
+struct BlockAligned;
+
+// hard set here, but we could make this derived from the device itself!
+const BLOCK_SIZE: usize = 4096;
+
+unsafe impl Allocator for BlockAligned {
+    fn allocate(&amp;self, layout: Layout) -&gt; Result&lt;NonNull&lt;[u8]&gt;, AllocError&gt; {
+        let layout = layout.align_to(BLOCK_SIZE).map_err(|_| AllocError)?;
+        Global.allocate(layout)
+    }
+
+    unsafe fn deallocate(&amp;self, ptr: NonNull&lt;u8&gt;, layout: Layout) {
+        let layout = layout.align_to(BLOCK_SIZE).expect("layout must come from BlockAligned");
+        unsafe { Global.deallocate(ptr, layout) }
+    }
+}</code></pre>
+<p>With this, we can now write simple code to read directly using <code>O_DIRECT</code>:</p>
+<pre><code data-language="rust">let mut buf: Vec&lt;u8, BlockAligned&gt; = Vec::new_in(BlockAligned);
+buf.resize(BLOCK_SIZE, 0);
+
+let mut file = OpenOptions::new()
+    .read(true)
+    .custom_flags(libc::O_DIRECT)
+    .open(path)?;
+
+file.read_exact(&amp;mut buf)?;</code></pre>
+<p>Here, the <code>read_exact</code> call <em>can</em> fail on some devices if we're not using block size aligned allocations.</p>
+<p>Like with the stack first allocation, there are libraries that allow you do this already, such as the <a rel="external" href="https://github.com/sarah-quinones/aligned-vec"><code>aligned-vec</code></a> crate, with their own data types to work nicely.</p>
+<p>But here's the rub: say you had an application where you wanted to blend and mix in different allocation strategies: some vecs you want to be block aligned, some you want allocated on the stack, but you want to be able to use shared methods for both. Do we <em>want</em> to use <code>smallvec</code> and <code>aligned-vec</code> in order to deal with a data structure that is essentially the same thing, just <em>allocated</em> differently?</p>
+<p>std allocators allows you to be <em>generic</em> over the collections, regardless of allocator used:</p>
+<pre><code data-language="rust">fn do_something&lt;A: Allocator&gt;(my_vec: &amp;mut Vec&lt;u32, A&gt;) {}</code></pre>
+<p>And I think that's pretty powerful.</p>
+<h2 id="conclusion-and-wrapping-up">Conclusion and wrapping up</h2>
+<p>It's going to take a bit of time for the ecosystem to catch up to custom allocators. A lot of popular crates have an MSRV policy that precludes them from using even new standard features, and some existing crates, which I would think are a shoe in for the new allocator API, as of writing do not yet have support.</p>
+<p>The libs team isn't done yet. This is the MVP of allocators, and, like I mentiond in the <a href="https://cetra3.github.io/blog/state-of-allocators-2026-part-2">the last article</a>, this is the <em>beginning</em> of custom allocator support. There is still work to go to support other collection types like maps etc.. so much to be done. I think that what we have is useful enough to start using it now, and also to start adapting and allowing library consumers the ability to provide their own allocators with their API.</p>
+<p>I'm excited to see what people build, and what other use cases are unlocked with it!</p>
+
+  </section>
+</article>
+
+
+        </div></div>
