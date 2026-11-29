@@ -8,8 +8,10 @@ first_seen: 2026-11-19T23:46:32.431702950Z
 labels:
 - demos
 summary: Watch a walkthrough of PR scans and see how the presenter reviews scan results in a pull request workflow.
-content: feed
+content: extracted
 html: 2026-11-19-see-pr-scans-in-action.html
 ---
+
+Product demo
 
 Watch a walkthrough of PR scans and see how the presenter reviews scan results in a pull request workflow.
