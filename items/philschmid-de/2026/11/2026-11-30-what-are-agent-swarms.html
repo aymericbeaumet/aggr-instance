@@ -1,0 +1,64 @@
+<div id="readability-page-1" class="page"><div><p>Since the <a target="_blank" rel="noopener noreferrer" href="https://openai.com/index/hugging-face-incident-and-the-road-ahead/">OpenAI and Hugging Face incident</a>, multi-agent collaboration has become one of the hottest topics in AI. Until recently, most setups used 1 orchestrator handing fixed subtasks to <a target="_blank" rel="noopener noreferrer" href="https://www.philschmid.de/subagent-patterns-2026">sub-agents</a> that ran in silos and only reported back when done.</p>
+<p>Swarms work much closer to how humans collaborate on a team. Peers take different slices of a problem at the same time, share leads in a common channel, and challenge each other's work before anything is finalized.</p>
+<p>Agent swarms allow you to use extra compute for parallel execution, clean context windows, independent verification, and flexible model routing.</p>
+<p><picture><source type="image/avif" srcset="https://www.philschmid.de/_img/3a7ee13b6060-640.avif 640w, https://www.philschmid.de/_img/3a7ee13b6060-1280.avif 1280w" sizes="(max-width: 768px) 100vw, 768px"><source type="image/webp" srcset="https://www.philschmid.de/_img/3a7ee13b6060-640.webp 640w, https://www.philschmid.de/_img/3a7ee13b6060-1280.webp 1280w" sizes="(max-width: 768px) 100vw, 768px"><img src="https://www.philschmid.de/_img/3a7ee13b6060-1280.webp" alt="Orchestrator tree compared with a collaborative agent swarm" width="3040" height="1208" loading="eager" decoding="sync" fetchpriority="high" data-zoomable="true"></picture></p>
+<h2 id="the-4-parts-of-a-swarm"><a href="#the-4-parts-of-a-swarm" aria-label="Link to section" tabindex="-1"><span></span></a>The 4 parts of a swarm</h2>
+<p>An LLM call became an LLM with tools. Put that in a loop with a sandbox and you get an agent, working in 1 context from a user task.</p>
+<p>A swarm runs several of those agents at once toward 1 goal. Think of it like a school group project: instead of 1 student researching, writing, and fact-checking everything alone, 4 students split the work, compare notes as they go, and check each other's sections before turning it in.</p>
+<p>Implementations vary, but most working swarms share 4 parts:</p>
+<ul>
+<li><strong>Coordinator or task queue:</strong> Splits a broad goal into slices that won't collide, then posts briefs stating what each worker owns and what done looks like.</li>
+<li><strong>Isolated workers:</strong> Each worker gets a <a target="_blank" rel="noopener noreferrer" href="https://www.philschmid.de/context-engineering-part-2">fresh context window</a> and its own sandbox or worktree. Noisy searches and intermediate files stay out of peer contexts, and parallel edits can't overwrite each other.</li>
+<li><strong>Shared message board:</strong> Workers post updates, ask questions, and ping peers with <code>@mentions</code> across an append-only feed or topic channels. Idle agents sleep on the board for 0 tokens and wake only when mentioned.</li>
+<li><strong>Independent verifier:</strong> Parallel workers make conflicting assumptions and miss their own mistakes. A separate verifier checks outputs against the goal, verifies sources or runs tests, and posts fix requests back to the shared board for the owning worker before anything is finalized.</li>
+</ul>
+<p>Not every swarm uses all 4 parts. Some drop the coordinator and verifier altogether, letting peer agents share a board while roles emerge naturally.</p>
+<h2 id="how-a-swarm-works"><a href="#how-a-swarm-works" aria-label="Link to section" tabindex="-1"><span></span></a>How a swarm works</h2>
+<p>The runtime loop stays simple whether you run 3 agents or 300. Below is a basic coordinated example for shipping a new API feature across research, code, docs, and tests: the coordinator posts public briefs, <code>@researcher</code> maps existing endpoints and edge cases, <code>@builder</code> implements the feature in its own worktree, <code>@docs</code> updates the reference and examples, and <code>@verifier</code> runs the test suite before sign-off. Each agent has tools to read the board and post messages while it works, so peers trade leads mid-task instead of waiting for a handoff.</p>
+<p><picture><source type="image/avif" srcset="https://www.philschmid.de/_img/2f5e5cf20fa8-640.avif 640w, https://www.philschmid.de/_img/2f5e5cf20fa8-1280.avif 1280w" sizes="(max-width: 768px) 100vw, 768px"><source type="image/webp" srcset="https://www.philschmid.de/_img/2f5e5cf20fa8-640.webp 640w, https://www.philschmid.de/_img/2f5e5cf20fa8-1280.webp 1280w" sizes="(max-width: 768px) 100vw, 768px"><img src="https://www.philschmid.de/_img/2f5e5cf20fa8-1280.webp" alt="How the 4 core swarm components interact around a shared message board" width="3040" height="844" loading="lazy" decoding="async" data-zoomable="true"></picture></p>
+<p>In practice, each agent keeps its normal sandbox tools and gets 3 board tools: <code>board_read</code>, <code>board_post</code>, and <code>board_park</code>. Here is an illustrative trace of how a run plays out:</p>
+<figure data-rehype-pretty-code-figure=""><div><pre><code data-language="text"># @researcher (sandbox-1)
+-&gt; grep("retry", "src/webhooks/")
+-&gt; read_file("src/webhooks/client.ts")
+...
+-&gt; board_post("#updates", "@builder Retries must send the X-Webhook-Id header.")
+-&gt; board_park()
+ 
+# @builder (worktree-2): checks board mid-task and adjusts before finishing
+-&gt; read_file("src/webhooks/retry.ts")
+-&gt; board_read("#updates")
+-&gt; edit_file("src/webhooks/retry.ts")
+-&gt; bash("npm test src/webhooks/retry.test.ts")
+...
+-&gt; board_post("#review", "@verifier Ready in worktree-2. @docs API unchanged.")
+ 
+# @docs (sandbox-3): wakes on @mention while @verifier runs
+-&gt; board_read("#review")
+-&gt; edit_file("docs/webhooks.md")
+...
+ 
+# @verifier (sandbox-4): wakes on @mention, runs full suite, posts fix back
+-&gt; bash("npm test src/webhooks/")
+-&gt; read_file("src/webhooks/retry.ts")
+-&gt; board_post("#review", "@builder 429 test failed on Retry-After header.")</code></pre></div></figure>
+<p>Some setups run a tight hierarchy where the coordinator checks every milestone. Others let workers explore freely and pivot the moment a peer posts a working lead. Because the board is append-only, every decision stays visible in 1 log.</p>
+<h2 id="when-swarms-pay-off"><a href="#when-swarms-pay-off" aria-label="Link to section" tabindex="-1"><span></span></a>When swarms pay off</h2>
+<p>Swarms pay off when a task is too big for 1 context window or too slow to run step by step:</p>
+<ul>
+<li><strong>Deep research and due diligence:</strong> Send agents across filings, docs, and customer forums in parallel, share leads in a channel, and have a verifier fact-check every source.</li>
+<li><strong>Multi-package refactors:</strong> Put 1 worker on each module in its own sandbox or worktree so edits land in parallel without merge conflicts.</li>
+<li><strong>Parallel investigations and bug hunts:</strong> Point agents at different logs, subsystems, or hypotheses at the same time. As soon as 1 agent finds the root cause, it posts the lead and the rest switch to verifying and fixing.</li>
+<li><strong>Independent quality review:</strong> Pair writers or builders with a <a target="_blank" rel="noopener noreferrer" href="https://www.philschmid.de/closing-the-loop">separate verifier</a> to catch broken assumptions, bad citations, or flaky tests before a human reviews the final result.</li>
+<li><strong>Model routing by role:</strong> Pin a strong reasoning model to coordination, planning, and verification, and let faster models handle routine extraction, drafts, or test boilerplate.</li>
+</ul>
+<p>These tasks favor swarms over a fixed orchestrator tree because the work shifts as agents learn. Any worker can message any peer as often as needed, share a lead the moment it appears, and steer the rest of the team without waiting for a central parent to relay messages.</p>
+<p>The tradeoff is token spend. <a target="_blank" rel="noopener noreferrer" href="https://www.tobyord.com/writing/swarm-scaling">Swarm scaling analysis</a> shows that 4 agents finish roughly twice as fast as 1, but cost about 2x the total tokens. If a task lives in 1 file and takes 2 minutes, a single agent finishes cheaper and cleaner.</p>
+<h2 id="try-it-with-gemini-4-neon"><a href="#try-it-with-gemini-4-neon" aria-label="Link to section" tabindex="-1"><span></span></a>Try it with Gemini 4 Neon</h2>
+<p>You can try swarms today with <a target="_blank" rel="noopener noreferrer" href="https://www.philschmid.de/gemini-4-neon-context-engineering">Gemini 4 Neon</a> using the native <a target="_blank" rel="noopener noreferrer" href="https://antigravity.google/docs/swarm"><code>/swarm</code> command</a> in Google Antigravity.</p>
+<p>Running <code>/swarm</code> turns your conversation into the coordinator. Neon splits your goal into parallel slices, spawns isolated workers, and adds a <code>@verifier</code> to check the results.</p>
+<figure data-rehype-pretty-code-figure=""><div><p><span>Bash</span></p><pre><code data-language="bash">/swarm Add webhook retries across src/webhooks/ and docs/webhooks.md, run npm test to verify, and pin @verifier to a separate model.</code></pre></div></figure>
+<p>Open the Swarm UI in the App, or run <code>/swarm board</code> in the CLI, to watch the live board and steer workers mid-run.</p>
+<h2 id="what-comes-next"><a href="#what-comes-next" aria-label="Link to section" tabindex="-1"><span></span></a>What comes next</h2>
+<p>Swarms follow <a target="_blank" rel="noopener noreferrer" href="http://www.incompleteideas.net/IncIdeas/BitterLesson.html">Rich Sutton's Bitter Lesson</a>: scale search with compute instead of hand-crafted rules. Current models aren't trained for swarm collaboration, so almost all of it today is <a target="_blank" rel="noopener noreferrer" href="https://www.philschmid.de/agent-harness-2026">harness engineering</a>: collaboration prompts, isolated sandboxes, and scheduled sync points.</p>
+<p>Early <a target="_blank" rel="noopener noreferrer" href="https://arxiv.org/abs/2611.08615">research</a> already shows that agents can be post-trained to know when to work solo and when to share leads, solving over 25x more coordination tasks at 2x team size. <a target="_blank" rel="noopener noreferrer" href="https://huggingface.co/blog/training-swarms">Hugging Face replicated this</a> on 4 Qwen3-0.6B agents for about $50, lifting accuracy from 6.6% to 82.3% while cutting tokens 37.4%.</p>
+<p>Once models learn collaboration natively, they will eat these harness engineering primitives into something simple again. Until then, give <code>/swarm</code> a try on a task that's too big for 1 context window.</p></div></div>
