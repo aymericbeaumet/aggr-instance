@@ -1,0 +1,104 @@
+<div id="readability-page-1" class="page"><div><blockquote><p>Slop: code (or any writing) that is <em>statistically</em> likely but provides no value.</p></blockquote><p>Of course, LLMs generate <em>more</em> slop than humans by design<sup>[<em>citation needed</em>]</sup>,
+which is why we have so much more of it nowadays.</p><p>Since I still read the code<sup id="fnref:1"><a href="#fn:1" role="doc-noteref">1</a></sup> (and I ain’t stopping now), I decided to collect the slop patterns I’ve seen in the wild, along with some remedies I’ve found useful.</p><p>And since this is the internet, I decided to RANK THEM. At least it’s not a tier list!</p><p>🤖🤖🤖 - How sloppy it is: from “maybe human” to “pure slop”.<br>😐☣️💥 - How bad it is: 😐 meh, almost a nitpick / ☣️ hazardous / 💥 ticking time bomb.</p><p>So, without further ado, here’s my Big List of Slop. Starting with my favorite, the MacGyver Class.</p><figure><img src="https://ohadravid.github.io/2026-11-list-of-slop/spongebob-garbage-ai.webp" alt="Spongebob showing Patrick the mountain of garbage, but the mountain is made of Claude-s and ChatGPT-s" width="738" height="260"></figure><p><em>Note: while the code in this post is obviously inspired by LLMs, no LLMs were used to generate anything - code or prose.</em></p><p><strong>Table of Contents</strong>:</p><nav id="TableOfContents"><ul><li><a href="#-macgyver-class">💥 MacGyver Class</a></li><li><a href="#-validate-dont-parse">😐 Validate, Don’t Parse</a></li><li><a href="#-load-bearing-façade">😐 Load-bearing Façade</a></li><li><a href="#-paranoia-driven-tests">☣️ Paranoia-Driven Tests</a><ul><li><a href="#-insanity-driven-tests">☣️ Insanity-Driven Tests</a></li></ul></li><li><a href="#-sneaky-dict-side-dish">💥 Sneaky Dict Side Dish</a></li><li><a href="#-thesaurus-oriented-naming">☣️ Thesaurus-Oriented Naming</a></li><li><a href="#-pinching-keystrokes">😐 Pinching Keystrokes</a></li><li><a href="#-parsing-xml-with-regexes">☣️ Parsing XML with Regexes</a></li><li><a href="#-disposable-reusable-closurestructinterface">☣️ Disposable Reusable {Closure,Struct,Interface}</a></li></ul></nav><h2 id="-macgyver-class">💥 MacGyver Class <span>(🤖🤖⚪)</span></h2><p>A modern take on NIH (Not Invented Here) meets a god class.</p><p>It takes both to the next level by cobbling common building blocks into weird low-level-ish primitives that don’t have a clear purpose and are practically impossible to get right or hammer into a reusable shape.</p><div><pre><code data-language="python">class LockableSocket:
+   socket: socket.Socket
+   lock: threading.Lock
+</code></pre></div><p>No matter <em>what</em> you are trying to do, the chances of someone <strong>needing ∧ correctly building</strong> something reusable with just a lock and a socket are virtually zero.</p><p>🤖🤖⚪ - It’s slop, but it’s usually disguised well enough to pass as real code if you aren’t looking for it.<br>💥 - It will cause hard-to-catch bugs and can become enshrined forever in the codebase if someone else ends up using it.</p><p><strong>Treatment</strong>: Sometimes, you’re in the business of building lockable-socket-shaped services, but if you are working with other people then it’s much more likely someone already built one. If not, maybe at least put it in a different PR?<br>More often, these are symptoms of a design bug. Fix the design! Don’t document the lockable socket to convince me it’s the next big thing in microservice management.</p><h2 id="-validate-dont-parse">😐 Validate, Don’t Parse <span>(🤖🤖⚪)</span></h2><p>The inverse of <a href="https://lexi-lambda.github.io/blog/2019/11/05/parse-don-t-validate/">Parse, don’t validate</a>.
+The code does some preparation work that is required for correctness, but doesn’t encode the result in the type system.</p><p>For example, say you make or read some list that needs to be sorted:</p><div><pre><code data-language="python">def make_sorted_list():
+    return [1,2,4]
+
+data = make_sorted_list()
+bisect(data, 3)
+</code></pre></div><p>A classic slop move would be to <em>add a check that the list is actually sorted</em>:</p><div><pre><code data-language="diff"> def make_sorted_list():
+     return [1,2,4]
+
++def validate_list_is_sorted(input):
++    assert sorted(input) == input
+
+ data = make_sorted_list()
++validate_list_is_sorted(data)
+ bisect(data, 3)
+</code></pre></div><p>🤖🤖⚪ - Classic slop - no value, but correct and would even catch rogue versions of <code>make_sorted_list</code>, which is probably why some TDD code looks like this.<br>😐 - There are more lines to read and more tests to run, and some edge cases can still slip by (it just looks like they can’t).</p><p><strong>Treatment</strong>: Depending on how expressive your language of choice is, either remove the check or use a type that guarantees the list is sorted:</p><div><pre><code data-language="rust">struct SortedVec&lt;T&gt;(Vec&lt;T&gt;);
+fn make_sorted_list(...) -&gt; SortedVec&lt;u8&gt; { ... }
+fn bisect(data: SortedVec&lt;u8&gt;, needle: u8) -&gt; usize { ... }
+</code></pre></div><p>Other common forms: inserting an item into a dictionary and then checking the item is there, adding an item to a list and checking the list isn’t empty,
+doing string manipulation like trim and then validating the new string has a specific length, etc.</p><h2 id="-load-bearing-façade">😐 Load-bearing Façade <span>(🤖🤖⚪)</span></h2><p>In the before times, there was an infamous design pattern, the <a href="https://en.wikipedia.org/wiki/Facade_pattern">Facade</a>.<br>Every action that has one or more steps can be Facade-d over:</p><div><pre><code data-language="python">class Bar: ...
+class Foo:
+    bar: Bar
+
+def make_bar() -&gt; Bar: ...
+def make_foo(bar: Bar) -&gt; Foo: ...
+
+# `get_foo` is a facade.
+def get_foo() -&gt; Foo:
+    bar = make_bar()
+    bar = bar.with_timeout(1)
+    foo = make_foo(bar)
+    foo.start()
+    return foo
+</code></pre></div><p>🤖🤖⚪ - Facades always were almost-slop, but recent advances in slop generation pushed the envelope here.</p><p>What happens when a refactor causes <code>Foo</code> to no longer need a <code>Bar</code>?</p><div><pre><code data-language="diff"> class Foo:
+-    bar: Bar
++    baz: Baz
+</code></pre></div><p><code>make_bar</code> is <em>load bearing</em> (🙄): it is used in tests, it’s still part of <code>get_foo</code> and <code>with_timeout</code> could have unexpected side effects. Etc, etc.
+“Best keep it.”</p><div><pre><code data-language="python">def test_make_foo():
+    bar = make_bar()
+    assert make_foo(bar) is not None
+</code></pre></div><p>😐 - Fluff code didn’t kill anyone, probably.</p><p><strong>Treatment</strong>: Exfoliate. Facades are common, making them a prime reason for keeping old <del>cables</del> code around for show.
+Always check if the thing that claims to still need something is, itself, still needed.</p><h2 id="-paranoia-driven-tests">☣️ Paranoia-Driven Tests <span>(🤖🤖⚪)</span></h2><p>Tests! Tests are awesome. But how do you decide what to test?</p><p>We can always add another test that checks for things that <em>don’t</em> happen… but are these tests adding any value?</p><div><pre><code data-language="python">def sum(a, b): ...
+
+def test_sum():
+    with pytest.raises(ValueError, match="must be a number"):
+        sum("1", None)
+    assert sum(1, 2) != 5
+</code></pre></div><p>Or even more extreme - what about testing <em>the validation</em> for things that <em>don’t</em> happen:</p><div><pre><code data-language="python">def validate_stuff() -&gt; str: ...
+
+def test_validate_stuff():
+    assert "boogieman" not in validate_stuff()
+</code></pre></div><p>🤖🤖⚪ - LLMs <a href="https://tvtropes.org/pmwiki/pmwiki.php/Main/GenrePopularizer">popularized</a> this genre, but <code>Mock.assert_not_called</code> was shipped in Python 3.5 (2014), so it’s hard to say who is the <a href="https://tvtropes.org/pmwiki/pmwiki.php/Main/TropeMakers">Trope Maker</a> in this case.</p><p>☣️ - See <a href="https://testing.googleblog.com/2015/01/testing-on-toilet-change-detector-tests.html">Change-Detector Tests Considered Harmful</a>.</p><p><strong>Treatment</strong>: Each test must produce shareholder value. You are the shareholder. Delete tests that don’t produce value.</p><h2 id="-insanity-driven-tests">☣️ Insanity-Driven Tests <span>(🤖🤖🤖)</span></h2><p>Turning the paranoia to 11, we can also test each and every line of a function:</p><div><pre><code data-language="python">def do_request():
+    ...
+    request_took_metric.observe(took_ms) 
+    logger.info("Request done.")
+
+def test_request():
+    do_request()
+    assert request_took_metric.get_value() &gt; 0
+    assert logger.called_with(level=INFO, message="Request done.")
+</code></pre></div><p>You would think that no <del>sane</del> human or bot would write this, but consider:</p><ol><li>This was in the dataset.</li><li>I personally have seen this in old code.</li><li>There’s a built-in <a href="https://docs.python.org/3/library/unittest.html#unittest.TestCase.assertLogs"><code>assertLogs</code></a> in <code>unittest</code>.</li><li>I have seen <a href="https://ohadravid.github.io/posts/2025-04-19-frank/">much, much worse</a>.</li></ol><p>This is an endgame variety of the <a href="https://testing.googleblog.com/2015/01/testing-on-toilet-change-detector-tests.html">Change-Detector Tests</a>. They take TDD and pretend it’s the Cold War and the Soviets are sabotaging the codebase.</p><p><strong>Treatment</strong>: Same as the previous point - delete and move on.</p><h2 id="-sneaky-dict-side-dish">💥 Sneaky Dict Side Dish <span>(🤖⚪⚪)</span></h2><p>A subtle and sinister variation on the tried-and-tested <strong>Dict Soup</strong>:</p><div><pre><code data-language="python"># Party like it’s 2005.
+def foo(): return {"foo": 1}
+def foo_with_db(): return {"foo": 1, "db": ...}
+</code></pre></div><p>🤖⚪⚪ - This went out of fashion years ago, but has made a comeback in the form of a <em>side channel</em> for anything that’s too painful to add to the “real” API:</p><div><pre><code data-language="python"># Party like it’s 2025.
+def foo_with_extra_stuff(idx: int, stuff: dict):
+     return Foo(idx, db, stuff=stuff)
+
+def process_bar(bar: Bar) -&gt; (int, dict):
+    ...
+    return 1, {"task_took_ms": now() - t0, "missed": ...}
+</code></pre></div><p>💥 - It’s a bad one, and there’s a good reason it went out of fashion. Avoid at all costs. You will regret pushing this one to prod.</p><p><strong>Treatment</strong>: Do or do not - if something is important, it should be typed and documented and be given attention and effort,
+but if it isn’t, it should be removed.</p><h2 id="-thesaurus-oriented-naming">☣️ Thesaurus-Oriented Naming <span>(🤖🤖⚪)</span></h2><p>Let’s say you look for</p><blockquote><p>a word for two things connected at the middle</p></blockquote><p>A thesaurus, or a creative individual, might suggest a Coupler, or a Junction, or a Nexus, or a Conduit.<br>They can link, couple, entwine, intersect, unite, and attach.</p><p>However,</p><div><pre><code data-language="python">def connect(source, dest) -&gt; Connection: ...
+</code></pre></div><p>is <em>probably</em> the only correct answer: there’s no need to open the thesaurus.</p><p>What if we need something that really, really, really has to have that specific connotation of “middle”?</p><div><pre><code data-language="python">def connect_mid(source, dest) -&gt; MiddleConnection: ...
+</code></pre></div><p>But honestly? Unless there’s a non-middle connection as well, just call it <code>Connection</code>. Less is more.</p><p>☣️ - It hurts humans reading your code the most, preventing them from grasping it and perpetuating LLM-only edits to the code.</p><h2 id="-pinching-keystrokes">😐 Pinching Keystrokes <span>(🤖⚪⚪)</span></h2><p>Like the C developers of old, more recent vintages of LLMs were <em>also</em> RL-ed to use fewer tokens.</p><div><pre><code data-language="c">// Ahh, the good old days (?).
+int *x, *p, *q, **dd;
+</code></pre></div><p>There’s also <em>some</em> pretext for shortening long things like package names, which is how we got to this:</p><div><pre><code data-language="python">import numpy as np # good, honorable, classy
+
+import json as j # evil, lazy, rowdy
+</code></pre></div><p><strong>Treatment</strong>: Unless it is a common abbreviation that’s well documented, always use the full name. Always.</p><h2 id="-parsing-xml-with-regexes">☣️ Parsing XML with Regexes <span>(🤖🤖⚪)</span></h2><p>You can’t <a href="https://stackoverflow.com/questions/8577060/why-is-it-such-a-bad-idea-to-parse-xml-with-regex">parse XML with a regex</a>.
+But that didn’t stop generations of <code>{beginners,LLMs}</code> from trying.</p><p>Sometimes it’s just plucking a value from a JSON string:</p><div><pre><code data-language="python">data = '{"name": "Bob"}'
+name = re.search(r'"name"\s*:\s*"([^"]*)"', data).group(1)
+</code></pre></div><p>Sometimes it’s a more sneaky version like ad hoc string escaping with <code>replace</code>:</p><div><pre><code data-language="terraform">replace(
+    var.some_url,
+    var.some_str_template, 
+    urlencode(
+        replace(replace(replace(var.some_value, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")
+    )
+)
+</code></pre></div><p>☣️ - It might even cover all the cases in a specific scenario, but it’s a bug waiting to be triggered!</p><p><strong>Treatment</strong>: Avoid, but like in the <a href="#macgyver-class">MacGyver Class</a>, these are usually <em>signs</em> that something went wrong somewhere else, and fixing the root issue will probably help more than importing-the-right-library.</p><h2 id="-disposable-reusable-closurestructinterface">☣️ Disposable Reusable {Closure,Struct,Interface} <span>(🤖🤖⚪)</span></h2><p>Do you have a <a href="https://blog.jim-nielsen.com/2026/hands-off-my-cables/">box of cables you don’t want to let go of</a>?
+LLMs have a similar tendency towards any and all constructs - they’ll name them, document them, test them - but only use them once.</p><div><pre><code data-language="rust">let make_i32 = |v| { v as i32 };
+return optional_string.map(|s| make_i32(&amp;s))
+</code></pre></div><div><pre><code data-language="go">process := func(x int) {
+    s.actuallyDoSomething(x)
+}
+
+for _, item := range items {
+    process(item)
+}
+</code></pre></div><p>🤖🤖⚪ - Good code <em>might</em> also do this when it makes sense in context, but it should be used sparingly.<br>☣️ - It’s a good way to spaghettify code and make it less understandable.</p><p>See also: disposable classes that have two fields and are only used in one place, and interfaces with one function that are only used by one module.</p><p><strong>P.S</strong></p><p>Also, I’m thinking of updating this list as we invent (discover?) more interesting and strange forms of slop.
+So send your slop my way at <code>slop@bikinibottom.io</code>!<br><em>Gotta catch them all.</em></p><div role="doc-endnotes"><hr><ol><li id="fn:1"><p>Why am I still reading code? Mostly, <a href="https://ohadravid.github.io/posts/2026-10-love-of-the-game/">for the love of the game</a>.&nbsp;<a href="#fnref:1" role="doc-backlink">↩︎</a></p></li></ol></div></div></div>
