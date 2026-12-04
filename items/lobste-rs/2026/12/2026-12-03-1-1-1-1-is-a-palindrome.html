@@ -1,0 +1,114 @@
+<div id="readability-page-1" class="page"><div data-astro-cid-4vwujxvv=""><p>i have been incredibly fortunate enough to maintain <a href="https://github.com/freedesktop-rs/nmrs">nmrs</a>, a rust library for talking to networkmanager over d-bus. this past july it became the <a href="https://github.com/pop-os/cosmic-settings/pull/2068">networking backend for cosmic settings</a> on pop!_os.</p>
+<p>not long after it was merged in, someone opened <a href="https://github.com/pop-os/cosmic-settings/issues/2108">this issue</a>:</p>
+<blockquote>
+<p>WireGuard import: IPv4 DNS/Address octets stored in reversed byte order (e.g. 10.2.0.1 → 1.0.2.10)</p>
+</blockquote>
+<p>the idea here is that when you import a wireguard config from something like proton or mullvad, the tunnel comes up and the handshake succeeds, but dns doesn’t resolve. in essence, the user would be under the impression that there’s no internet.</p>
+<p>the obvious first step was to see what <code>nmcli</code> did with the same file, which the reporter graciously did:</p>
+<pre><code data-language="console">$ nmcli connection import type wireguard file wg-DE-742.conf
+$ nmcli -g ipv4.dns connection show wg-DE-742
+10.2.0.1
+
+$ nmcli -g ipv4.dns connection show &lt;cosmic-created&gt;
+1.0.2.10</code></pre>
+<p>alright, so networkmanager was fine, which meant the bug was in nmrs. (despite the issue title, the interface address was never affected, only dns.)</p>
+<h2 id="the-problem-child">the problem child</h2>
+<p>this is the code in nmrs that set the dns servers on a connection:</p>
+<pre><code data-language="rust">pub fn ipv4_dns(mut self, servers: Vec&lt;Ipv4Addr&gt;) -&gt; Self {
+    let dns_u32: Vec&lt;u32&gt; = servers.into_iter().map(u32::from).collect();
+
+    if let Some(ipv4) = self.settings.get_mut("ipv4") {
+        ipv4.insert("dns", Value::from(dns_u32));
+    }
+    self
+}</code></pre>
+<p>networkmanager wants an array of <code>u32</code> and i have an <code>Ipv4Addr</code>. <a href="https://doc.rust-lang.org/std/net/struct.Ipv4Addr.html#impl-From%3CIpv4Addr%3E-for-u32"><code>std</code></a> has a <code>From</code> impl for exactly that! so that’s what got used.</p>
+<p>yet, the <a href="https://networkmanager.dev/docs/api/latest/settings-ipv4.html">networkmanager docs</a> describe <code>ipv4.dns</code> as:</p>
+<blockquote>
+<p>Array of IP addresses of DNS servers (as network-byte-order integers)</p>
+</blockquote>
+<p>and the <a href="https://doc.rust-lang.org/std/net/struct.Ipv4Addr.html#impl-From%3CIpv4Addr%3E-for-u32">rust docs</a> for <code>u32::from(Ipv4Addr)</code> say:</p>
+<blockquote>
+<p>Uses <code>Ipv4Addr::to_bits</code> to convert an IPv4 address to a host byte order <code>u32</code>.</p>
+</blockquote>
+<p>one can quickly see that those two descriptions don’t agree! i couldn’t blame myself for missing it, because the number you get back looks right (to be frank, i did not even think about this edge case).</p>
+<p>10.2.0.1 becomes 0x0A020001: 0A is 10, 02 is 2, 00 is 0, 01 is 1, all in order. so even after the report, i sort of had to stew in this mess. it was extremely confusing.</p>
+<p>the problem is that networkmanager never reads it as a number. it reads the <em>four bytes that number is stored as</em>, one at a time, and expects them to be the octets in order. a little-endian machine stores the lowest byte first, so 0x0A020001 sits in memory backwards:</p>
+<pre><code data-language="text">address          10.2.0.1
+u32::from        0x0A020001
+bytes in memory  01 00 02 0a
+nm reads         1.0.2.10</code></pre>
+<h2 id="from_ne_bytes">from_ne_bytes</h2>
+<p>the <a href="https://github.com/freedesktop-rs/nmrs/pull/519">fix</a> is to build the integer from the octets directly:</p>
+<pre><code data-language="rust">let dns_u32: Vec&lt;u32&gt; = servers
+    .into_iter()
+    .map(|server| u32::from_ne_bytes(server.octets()))
+    .collect();</code></pre>
+<p>i used <code>from_ne_bytes</code> over <code>from_le_bytes</code> or a <code>swap_bytes()</code> on purpose. d-bus carries the integer <em>value</em> across intact no matter what the endianness of either side is. the reinterpretation as bytes happens inside networkmanager, and networkmanager is on the same machine as nmrs. so the byte order that really matters is whatever the local machine’s is.
+i figure that <code>from_le_bytes</code> would fix x86 machines and produce the same bug for anyone on a big-endian one.<sup><a href="#user-content-fn-1" id="user-content-fnref-1" data-footnote-ref="true" aria-describedby="footnote-label">1</a></sup></p>
+<h2 id="my-exercise-in-hubris">my exercise in hubris</h2>
+<p>that line had been in nmrs since december of 2025, and the tests covering it passed for seven months. this is one of them:</p>
+<pre><code data-language="rust">#[test]
+fn configures_ipv4_dns() {
+    let dns: Vec&lt;Ipv4Addr&gt; = vec!["8.8.8.8".parse().unwrap(), "1.1.1.1".parse().unwrap()];
+    let settings = ConnectionBuilder::new("802-3-ethernet", "eth0")
+        .ipv4_auto()
+        .ipv4_dns(dns.clone())
+        .build();
+
+    let ipv4 = settings.get("ipv4").unwrap();
+    let value = ipv4.get("dns").unwrap();
+    assert_eq!(value.value_signature().to_string(), "au");
+    assert_eq!(
+        value,
+        &amp;Value::from(dns.into_iter().map(u32::from).collect::&lt;Vec&lt;_&gt;&gt;())
+    );
+}</code></pre>
+<p>i confidently <a href="https://github.com/freedesktop-rs/nmrs/commit/b3f250e9b8e5c060b6c068bafa053f19fb21eb73">merged this</a> in without thinking twice about it. in earnest, much of the work being done around the time was fueled by my newfound excitement with claude code.</p>
+<p>but i can’t imagine this would have been caught early on regardless, because:</p>
+<ul>
+<li>
+<p>the assertion calls <code>u32::from</code>, which is the exact call under test. this checks that the function is equal to itself.</p>
+</li>
+<li>
+<p><code>8.8.8.8</code> reversed is <code>8.8.8.8</code>. <code>1.1.1.1</code> reversed is <code>1.1.1.1</code>. so even if i had hand-written the expected bytes, the test would have passed in either byte order.</p>
+</li>
+</ul>
+<p>i think this is also why nobody reported it for so long. i can’t imagine many people are questioning the legitimacy of <code>1.1.1.1</code>, <code>8.8.8.8</code>, <code>9.9.9.9</code> and even <code>1.0.0.1</code> as valid dns addresses. perhaps the happenstance that <code>10.2.0.1</code> (which i guess is a bit easier to recognize as not being a palindrome?) led someone to notice this bug.</p>
+<p>(i actually think this bug was noticed because i finally found a downstream project with enough users that could point it out as quick as they did. i have been the unabashed reviewer/author of this entire project’s code and haven’t had much of an opportunity to get a second pair of eyes at any point during its development aside from the occasional soulless parrot (LLMs)).</p>
+<p>anyway, the rewritten test decodes the payload the way networkmanager would, instead of re-running my own conversion, and uses addresses that aren’t symmetric:</p>
+<pre><code data-language="rust">fn decode_ipv4_dns(value: &amp;Value&lt;'_&gt;) -&gt; Vec&lt;Ipv4Addr&gt; {
+    &lt;Vec&lt;u32&gt;&gt;::try_from(value.try_clone().unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|raw| Ipv4Addr::from(raw.to_ne_bytes()))
+        .collect()
+}</code></pre>
+<p>and there’s a second one that pins the literal wire value, so the test doesn’t depend on any conversion i wrote:</p>
+<pre><code data-language="rust">#[test]
+#[cfg(target_endian = "little")]
+fn ipv4_dns_uses_network_byte_order() {
+    let settings = ConnectionBuilder::new("802-3-ethernet", "eth0")
+        .ipv4_auto()
+        .ipv4_dns(vec!["10.2.0.1".parse().unwrap()])
+        .build();
+
+    let raw = &lt;Vec&lt;u32&gt;&gt;::try_from(settings["ipv4"].get("dns").unwrap().try_clone().unwrap())
+        .unwrap();
+
+    assert_eq!(raw, vec![0x0100_020A]);
+    assert_ne!(raw, vec![u32::from(Ipv4Addr::new(10, 2, 0, 1))]);
+}</code></pre>
+<h2 id="fin">fin</h2>
+<p>thanks to <a href="https://github.com/rockschtar">rockschtar</a> for an issue that was basically a diagnosis.</p>
+<p>write better tests. have someone review your code.</p>
+<p>i guess it was inevitable that i would find myself wanting to make another entry. i thought about writing it around my current career prospects, or marrying my beautiful wife, or talking about how much <a href="https://cachebag.sh/journal/theuths-bargain/">AI has ruined our lives again</a>.</p>
+<p>i am glad that instead i chose to talk about this silly bug i dealt with a few months ago.</p>
+<p>thanks!</p>
+<section data-footnotes="true"><h2 id="footnote-label">Footnotes</h2>
+<ol>
+<li id="user-content-fn-1">
+<p>writing this, i realize that <code>ipv4.dns</code> is deprecated in favor of the string-based <code>dns-data</code> and nmrs still writes the legacy one. perhaps that is the real long-term fix… <a href="#user-content-fnref-1" data-footnote-backref="" aria-label="Back to reference 1">↩</a></p>
+</li>
+</ol>
+</section></div></div>

@@ -1,0 +1,326 @@
+<div id="readability-page-1" class="page"><div> 
+<p><a href="https://huggingface.co/Qwen/Qwen4-35B-A3B/"><strong>Qwen4-35B-A3B</strong></a> by the Alibaba Qwen Team is out on Hugging Face!</p>
+<p>Following the architectural preview in Qwen3.8-Flash-Next, <strong>Qwen4-35B-A3B</strong> brings Qwen's full next-generation hybrid design into production. It is a natively multimodal Mixture-of-Experts (MoE) model with <strong>~35B main parameters and ~3.8B active parameters per token</strong> and <strong>~20.5B Per-Layer N-gram Embedding (PLE) parameters</strong> (~56B total). It supports native <strong>text, image, and video</strong> inputs, a <strong>1M token context window</strong>, and is licensed under <strong>Apache-2.0</strong>.</p>
+<p>We collaborated with the Qwen Team to ship day-0 support across transformers, llama.cpp, Llama App, vLLM, SGLang, MLX, Inference Providers, and Inference Endpoints. This post walks through the salient features of the architecture, how to run it, and how to fine-tune it for your own tasks.</p>
+<p><strong>TL;DR</strong></p>
+<ul>
+<li><strong>Architecture:</strong> Multimodal MoE with 256 routed experts, ~35B parameters with ~3.8B active, plus ~20.5B per-layer n-gram embeddings.</li>
+<li><strong>Modalities &amp; Context:</strong> Native text, image, and video inputs → text output, with a 1M token native context window.  </li>
+<li><strong>Checkpoints:</strong> BF16, FP8, OMLX, GGUF quantized versions  </li>
+<li><strong>Inference:</strong> Multi-Token Prediction (MTP) drafter for GGUF and OMLX, adjustable reasoning_effort levels ("xhigh", "high", "low", "off").  </li>
+<li><strong>Day-0 Ecosystem support:</strong> transformers, llama.cpp / Llama App, vLLM, SGLang, TRL, Inference Providers, and Inference Endpoints.</li>
+</ul>
+<h2>
+	<a id="what-is-new-with-qwen4" href="#what-is-new-with-qwen4" rel="nofollow">
+		
+	</a>
+	<span>
+		What is new with Qwen4?
+	</span>
+</h2>
+<p><a href="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen4-arch.png" rel="nofollow"><img src="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen4-arch.png" alt="Qwen4-35B-A3B architecture showing text and vision inputs, sparse attention, gated residual connections, and expert routing.&quot;"></a></p>
+<p>Qwen4-35B-A3B is a multimodal mixture-of-experts model with 1M-token context window. The text decoder repeats the same four-layer pattern ten times. The first three layers use Gated DeltaNet, which updates a fixed-size memory as it reads each token. The fourth uses Qwen Sparse Attention (QSA), which lets the current token look back at individual tokens from anywhere in the context. To decide where to look, a small indexer groups tokens in groups of four tokens and averages their keys. For each query, it picks up to 512 groups. The attention layer then reads the individual tokens in those groups, plus any tokens in the last unfinished group. That gives it up to 2,048 selected tokens and at most three more at the end.</p>
+<p>Qwen4-35B-A3B also changes how information moves between layers. Each token starts with four copies of its 2,048-dimensional embedding. These become four residual streams. Before each attention or MoE block, learned gates mix the streams into a single input. The eight selected experts and the shared expert process that input and produce one combined output. Each stream then adds a scaled copy of that same output to its own state. A learned gate sets the scale separately for each stream.<br>One of the biggest pieces of the model sits in the second decoder layer. This layer has a per-layer embedding table (PLE), which consists of 20.5B parameters. Each token reads just 16 rows of the PLE table. Eight lookups encode the last two tokens and the other eight lookups encode the last three tokens (the current token and two tokens immediately before that). The layer joins those 16 embeddings into one, gates their contribution to each residual stream, and uses a short convolution to mix in nearby patterns.</p>
+<p>The model employs a vision transformer to encode images and video. The ViT reads images into 16 × 16 patches and merges each 2 × 2 group of spatial patches into one visual token, which is passed to the text decoder. For video, the processor samples 2 frames per second and groups consecutive sampled frames into pairs. The vision transformer then lets every patch attend to every other patch within that frame pair.</p>
+<h2>
+	<a id="benchmark-results" href="#benchmark-results" rel="nofollow">
+		
+	</a>
+	<span>
+		Benchmark Results
+	</span>
+</h2>
+<p>Qwen team has published the model benchmarks in the model card, we have picked community favorites across different tasks below. Qwen4-35B-A3B punches way above its size and class across various benchmarks. For example, it is comparable to the much larger Qwen 3.8 Flash Next, or even better in some tasks. </p>
+<p><a href="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen-frontier-list-benchmarks.png" rel="nofollow"><img src="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen-frontier-list-benchmarks.png" alt="&quot;Eight Frontier List benchmarks comparing Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B, and Inkling2 Mini."></a></p>
+<h2>
+	<a id="inference-support" href="#inference-support" rel="nofollow">
+		
+	</a>
+	<span>
+		Inference Support
+	</span>
+</h2>
+<p>Qwen4-35B-A3B ships with day-0 support in transformers, llama.cpp, vLLM, SGLang, Inference Providers, and Inference Endpoints.</p>
+<h3>
+	<a id="transformers" href="#transformers" rel="nofollow">
+		
+	</a>
+	<span>
+		Transformers
+	</span>
+</h3>
+<p>The quickest way to run the model is the <code>any-to-any</code> pipeline:</p>
+<pre><code data-language="py">from transformers import pipeline
+
+pipe = pipeline("image-text-to-text", model="Qwen/Qwen4-35B-A3B", processor="huggingface/Qwen4-35B-A3B-processor", device_map="auto")
+
+messages = [{"role": "user", "content": "Who are you?"}]
+outputs = pipe(messages, max_new_tokens=2048, return_full_text=False)
+print(outputs[0]["generated_text"])
+</code></pre>
+<p>Going one level lower, you can load the model and processor with the auto classes,  <code>AutoModelForMultimodalLM</code> and <code>AutoProcessor</code>. You can control reasoning effort directly, it takes four values (<code>"xhigh"</code>, <code>"high"</code>, <code>"low"</code>, or <code>"off”</code>) and defaults to high if no value is provided.</p>
+<pre><code data-language="py">from transformers import AutoModelForMultimodalLM, AutoProcessor
+
+model_id = "Qwen/Qwen4-35B-A3B"
+
+processor = AutoProcessor.from_pretrained("huggingface/Qwen4-35B-A3B-processor")
+model = AutoModelForMultimodalLM.from_pretrained(
+    model_id,
+    device_map="auto"
+)
+
+messages = [{"role": "user", "content": "Who are you?"}]
+inputs = processor.apply_chat_template(
+    messages,
+    add_generation_prompt=True,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+    reasoning_effort="off", # "xhigh", "high", "low", or "off
+).to(model.device)
+
+
+outputs = model.generate(**inputs, max_new_tokens=512)
+print(processor.batch_decode(outputs, skip_special_tokens=True))
+</code></pre>
+<h4>
+	<a id="inference-with-different-modalities" href="#inference-with-different-modalities" rel="nofollow">
+		
+	</a>
+	<span>
+		<strong>Inference with different modalities</strong>
+	</span>
+</h4>
+<p>In the following sections we will showcase how to run inference on different modalities. A common setup for all the sections will be to load the model and the processor.</p>
+<pre><code data-language="py">from transformers import AutoModelForMultimodalLM, AutoProcessor
+
+model_id = "Qwen/Qwen4-35B-A3B"
+
+processor = AutoProcessor.from_pretrained("huggingface/Qwen4-35B-A3B-processor")
+model = AutoModelForMultimodalLM.from_pretrained(
+    model_id,
+    device_map="auto"
+)
+</code></pre>
+<p><strong>Text-only inference</strong></p>
+<pre><code data-language="py">messages = [
+    {"role": "system", "content": "You should only answer with a number."},
+    {"role": "user", "content": "What is 17 * 23?"},
+]
+
+inputs = processor.apply_chat_template(
+    messages,
+    add_generation_prompt=True,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+    reasoning_effort="off", # "xhigh", "high", "low", or "off
+).to(model.device)
+
+
+outputs = model.generate(**inputs, max_new_tokens=512)
+print(processor.batch_decode(outputs, skip_special_tokens=True))
+</code></pre>
+<p><strong>Images and text</strong> </p>
+<p>To run inference with image and text you can simply add images to the messages and pass them to <code>apply_chat_template</code>.</p>
+<pre><code data-language="py">messages = [
+    {
+    "role": "user",
+    "content": [
+        {"type": "image", "image": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/llama.cpp/pills.jpg"},
+        {"type": "text", "text": "Do the components of these drugs interact with each other?"},
+    ],
+    }
+]
+
+inputs = processor.apply_chat_template(
+    messages,
+    add_generation_prompt=True,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+    reasoning_effort="off", 
+).to(model.device)
+
+outputs = model.generate(**inputs, max_new_tokens=512)
+print(processor.batch_decode(outputs, skip_special_tokens=True))
+</code></pre>
+<p><strong>Video inference</strong></p>
+<p>Similarly, you can also add videos to the messages and pass them to <code>apply_chat_template</code>. Note that you need to have <code>torchcodec</code> and <code>ffmpeg</code> installed.</p>
+<pre><code data-language="py">messages = [
+    {
+        "role": "user",
+        "content": [
+            {"type": "video", "video": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/llama.cpp/pf.mp4"},
+            {"type": "text", "text": "What is this video about?"},
+        ],
+    }
+]
+
+inputs = processor.apply_chat_template(
+    messages,
+    add_generation_prompt=True,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+    reasoning_effort="off",
+).to(model.device)
+
+
+outputs = model.generate(**inputs, max_new_tokens=512)
+print(processor.batch_decode(outputs, skip_special_tokens=True))
+</code></pre>
+<p><strong>Tool calling</strong></p>
+<p>We can also provide tools that the model can use to solve the request. This is how you would do it.</p>
+<pre><code data-language="py">def get_current_temperature(location: str, unit: str):
+    """
+    Get the current temperature at a location.
+
+    Args:
+        location: The location to get the temperature for, in the format "City, Country"
+        unit: The unit to return the temperature in. (choices: ["celsius", "fahrenheit"])
+    """
+    return 22.0  # A real function would call a weather API here
+
+messages = [{"role": "user", "content": "Hey, what's the temperature in Paris right now?"}]
+inputs = processor.apply_chat_template(
+    messages,
+    tools=[get_current_temperature],
+    add_generation_prompt=True,
+    tokenize=True,
+    return_dict=True,
+    return_tensors="pt",
+    reasoning_effort="off", 
+).to(model.device)
+
+
+outputs = model.generate(**inputs, max_new_tokens=512)
+print(processor.batch_decode(outputs, skip_special_tokens=True))
+</code></pre>
+<h3>
+	<a id="llamacpp" href="#llamacpp" rel="nofollow">
+		
+	</a>
+	<span>
+		llama.cpp
+	</span>
+</h3>
+<p>Qwen4-35B-A3B comes with day-0 llama.cpp and Llama App support. We ship 3 quantized versions to the Hub, specifically <code>Q4_K_M</code> 4-bit, <code>Q6_K</code> 6-bit and <code>Q8_0</code> 8-bit. You can find them <a href="https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF">in this GGUF repository</a>.</p>
+<pre><code data-language="sh"># llama serve  
+llama serve -hf ggml-org/Qwen4-35B-A3B-GGUF:Q6_K
+</code></pre>
+<pre><code data-language="sh"># llama cli  
+llama cli -hf ggml-org/Qwen4-35B-A3B-GGUF:Q6_K
+</code></pre>
+<p>MTP speculative decoding is supported out of the box. You simply need to enable it using the <code>--spec-type</code> and <code>--spec-draft-n-max</code> options. We got great results using 3 draft tokens: generation speed increased 22% on an Apple Silicon M5 with the Q4 quant.</p>
+<pre><code data-language="sh">llama serve -hf ggml-org/Qwen4-35B-A3B-GGUF:Q4_K_M --spec-type draft-mtp --spec-draft-n-max 3
+</code></pre>
+<h3>
+	<a id="mlx" href="#mlx" rel="nofollow">
+		
+	</a>
+	<span>
+		MLX
+	</span>
+</h3>
+<p>Qwen4-35B-A3B runs on Apple Silicon with oMLX and mlx-lm.  </p>
+<p>oMLX uses custom Metal kernels for QSA and the gated residual. It also supports image input, MTP and PLE offloading to SSD, with <a href="https://huggingface.co/mlx-community/Qwen4-35B-A3B-oQ4e">oQ quants</a> optimized for oMLX and mlx-lm.</p>
+<p>mlx-lm support for the language model is on its way to the official repository. Pass <code>--chat-template-config '{"reasoning_effort": "low"}'</code> to change the reasoning effort.</p>
+<pre><code data-language="sh">mlx_lm.generate --model mlx-community/Qwen4-35B-A3B-4bit-text \ 
+  --prompt "Explain sparse attention like I am 5" \
+  --max-tokens 4096
+</code></pre>
+<h3>
+	<a id="sglang-and-vllm" href="#sglang-and-vllm" rel="nofollow">
+		
+	</a>
+	<span>
+		SGLang and vLLM
+	</span>
+</h3>
+<p>We recommend going to <a href="https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen4-35B-A3B" rel="nofollow">SGLang docs</a> and <a href="https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B" rel="nofollow">vLLM docs</a>  to see how to run the model effectively on their inference engine.</p>
+<h2>
+	<a id="reinforcement-learning-of-qwen-4-for-cyber-defense-with-trl" href="#reinforcement-learning-of-qwen-4-for-cyber-defense-with-trl" rel="nofollow">
+		
+	</a>
+	<span>
+		<strong>Reinforcement Learning of Qwen 4 for cyber defense with TRL</strong>
+	</span>
+</h2>
+<p>Use the <a href="https://huggingface.co/spaces/trl-lib/trl-recipes-qwen4#/harness-adapters/Qwen4-35B-A3B">Qwen4 harness-adapter recipe</a> to train a model that triages security alerts and cites the evidence behind each decision.</p>
+<h3>
+	<a id="the-pipeline" href="#the-pipeline" rel="nofollow">
+		
+	</a>
+	<span>
+		The pipeline
+	</span>
+</h3>
+<p>We will use <a href="https://huggingface.co/docs/trl/en/async_grpo_trainer"><code>AsyncGRPOTrainer</code></a> in TRL to train Qwen4-35B-A3B to label vulnerabilities and cite evidence from the code base.</p>
+<p><a href="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen4-alert-triage-training-pipeline.png" rel="nofollow"><img src="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen4-alert-triage-training-pipeline.png" alt="&quot;Alert triage training loop in which Qwen4 with LoRA samples replies, a verifier checks labels and evidence, and GRPO updates the adapter."></a></p>
+<p>First, we <strong>send a case to Qwen4</strong>. Give it a sanitized alert and its evidence records. For example, in a case with repeated sign-in failures and incomplete device data, the analyst’s expected reply might be to escalate and cite events like “A17”.</p>
+<p>Next, we <strong>sample and score replies</strong>. vLLM samples several replies for the same alert. Each reply earns a reward of 1 when its triage label and citations match the analyst’s criteria, and 0 otherwise.</p>
+<p>Then <strong>we update the adapter.</strong> TRL’s asynchronous GRPO trainer uses the relative rewards within each group of replies to update the LoRA adapter.</p>
+<p>Finally, we <strong>evaluate held-out incidents.</strong> Give the base model and saved adapters the same cases and decoding settings. Compare triage label accuracy, citation accuracy, and missed escalations.</p>
+<h3>
+	<a id="run-the-pipeline-on-hugging-face-jobs" href="#run-the-pipeline-on-hugging-face-jobs" rel="nofollow">
+		
+	</a>
+	<span>
+		Run the pipeline on Hugging Face Jobs
+	</span>
+</h3>
+<p>Use a two-GPU Job and a CUDA image with the trainer, vLLM, and the triage verifier. The bucket has a script that runs vLLM on one GPU and training on the other.</p>
+<p>Sign in with hf auth login, then replace <code>&lt;your-org&gt;</code> with the namespace of your writable triage-runs bucket. Jobs mounts the model and triage dataset as inputs and the bucket for rewards and checkpoints.</p>
+<pre><code data-language="sh">hf jobs run --name qwen4-alert-triage \
+  --flavor h200x2 --timeout 3h \
+  --secrets HF_TOKEN \
+  --volume hf://Qwen/qwen4-35b-a3b:/model \
+  --volume hf://datasets/burtenshaw/alert-triage:/triage \
+  --volume 'hf://buckets/&lt;your-org&gt;/triage-runs:/outputs' \
+  ghcr.io/openenv/qwen4-triage:latest \
+  /opt/qwen4/train-triage /model /triage /outputs
+</code></pre>
+<p>Use hf jobs logs <code>JOB_ID</code> to follow training and retrieve the saved checkpoints from the bucket.</p>
+<h3>
+	<a id="training-reward-and-cyber-evaluation" href="#training-reward-and-cyber-evaluation" rel="nofollow">
+		
+	</a>
+	<span>
+		Training reward and cyber evaluation
+	</span>
+</h3>
+<p>Each point shows the mean reward of the training rollouts scored at that logging step. The verifier rewards successful outcomes and adds a small bonus for using fewer tool calls. Use the held-out CyberDefense Bench results to help choose which checkpoint to keep.</p>
+<p><a href="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen4-pi-v3-rollout-reward.png" rel="nofollow"><img src="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets/resolve/qwen4-pi-v3-rollout-reward.png" alt="&quot;Qwen4-35B-A3B Pi v3 mean rollout reward by optimizer update, with a slightly rising trend through update 122.&quot;"></a></p>
+<p>On the same 12 held-out CyberDefense Bench tasks, the base model passed <strong>4/12</strong>, the update-50 adapter passed <strong>6/12</strong>, and the update-100 adapter passed <strong>3/12</strong>. The earlier checkpoint performed best on this sample, even as the overall training reward trended upward.</p>
+<p>If you train your own adapter, share it on the hub!</p>
+<h2>
+	<a id="demos" href="#demos" rel="nofollow">
+		
+	</a>
+	<span>
+		Demos
+	</span>
+</h2>
+<p>We used Qwen4-35B-A3B with the Pi coding agent and paired it with some skills to see what it can do zero-shot.</p>
+<p>All the html files and videos can be found <a href="https://huggingface.co/buckets/huggingface-projects/qwen-release-assets">here</a>.</p>
+<p><strong>Animation videos</strong></p>
+<p>We asked Qwen to make an introduction video to <a href="https://github.com/merveenoyan/specbench/blob/main/README.md" rel="nofollow">a speculative decoding benchmarking tool</a> we developed. It picked up frontend design skills from Google and web animation skills from Vercel and built an introductory video you can find below.</p>
+
+<p><strong>Slide Deck</strong></p>
+<p>We asked Qwen4-35B-A3B make a presentation with just this prompt “make an educational slide deck on how llama app and llama.cpp relates to each other, <a href="https://llama.app/docs/introduction" rel="nofollow">here's the docs</a>  use the similar branding on the website for the slide deck”</p>
+<p>Qwen picked up the frontend-slides skill and asked us follow-up questions about density and audience, we asked it to build a slide deck for developers with high information density and it built the below slide deck.</p>
+
+<p><strong>Real-time scene generation</strong></p>
+<p>We asked Qwen4-35B-A3B to generate a scenery of a cinematic flight over mountains and clouds with no skills. You can find the prompt in the traces.</p>
+
+<h2>
+	<a id="wrapping-up" href="#wrapping-up" rel="nofollow">
+		
+	</a>
+	<span>
+		<strong>Wrapping Up</strong>
+	</span>
+</h2>
+<p>We are very glad to partner with the Qwen team to ship Qwen4-35B-A3B, a high-quality mid-sized model for local setups. We are excited to see what you can do with it, give it a try and let us know what you think in the comments!</p>
+</div></div>
