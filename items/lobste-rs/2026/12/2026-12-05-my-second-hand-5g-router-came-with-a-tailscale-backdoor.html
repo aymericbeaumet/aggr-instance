@@ -1,0 +1,180 @@
+<div id="readability-page-1" class="page"><div><p>Late November 2026, I bought a used 5G router off <a href="https://www.bazos.cz/">Bazoš.cz</a>. When it showed up, I SSH’d in to see what was running and noticed it was already connected to someone else’s <a href="https://tailscale.com/">Tailscale</a> network — configured as an <strong>exit node</strong>, advertising my <strong>home LAN</strong> (<code>192.168.1.0/24</code>) as a subnet route, with key expiry turned off. The machine name in that tailnet was <code>telstra-black-</code> followed by my surname.</p>
+<p>The node was created on 25 November at 13:59 Czech time. That’s the day I first messaged the seller on Bazoš, a full day before we even agreed on the sale.</p>
+<p>Here’s what happened, what else was hiding in the firmware (including a passwordless root shell listening on every interface), and how to check yours if you bought one of these. <a href="https://blog.euhe.eu/posts/telstra-5g-modem-2-linux-6-12/">Part 2</a> covers nuking all of it and porting Linux 6.12 + OpenWrt 25.12 to the board.</p>
+<h2 id="the-router">The router</h2>
+<p>The <strong>Telstra 5G Modem 2</strong> (Arcadyan AW1000 Ultra) is an Australian carrier router built around a MediaTek T750 (MT6890), a Fibocom FG360 5G modem, two MT7915 Wi-Fi 6 radios, a 2.5G WAN port, a 4-port switch, and 16 GB of eMMC. Ex-Telstra units pop up all over Europe as “unlocked” 5G routers, usually flashed with some modified firmware and a local carrier tweak — in my case for O2 Connect.</p>
+<p>Under the hood it’s a vendor OpenWrt 19.07.7 on Linux 4.19.190, with root SSH enabled.</p>
+<h2 id="buying-it">Buying it</h2>
+<p>I replied to the Bazoš listing on 25 November (the contact form passes your name and email to the seller). The next afternoon we agreed over email on the black “V2” for €160 (~4,000 CZK), <em>“brand new, under warranty”</em>, plus 500 CZK for the O2 Connect tweak and an unexplained “backup solution”, shipped via Zásilkovna.</p>
+<p>Looking back, one line from his email that afternoon aged pretty badly (translated from Slovak):</p>
+<blockquote>
+<p><strong>Seller, 26 Nov 16:37:</strong> […] On request I can set up practically anything else, since the router supports installing all kinds of OpenWrt packages, <em>from ad blocking to your own VPN running on the router.</em></p>
+</blockquote>
+<p>Going by the timestamps on the router itself, a VPN to his network had already been running on it for 27 hours when he wrote that.</p>
+<p>He shipped it on 27 November and I picked it up on Monday, 30 November.</p>
+<h2 id="first-look">First look</h2>
+<p>First thing I do on any OpenWrt box is SSH in and grab a full read-only dump — all 52 eMMC partitions via <code>dd</code>, verified with SHA-256 against the device. Then I went through what was actually running. In my afternoon notes I jotted down “<code>tailscale0</code> interface exists” and moved on because I was deep in partition tables and secure-boot logs. I didn’t look closely at it until that evening.</p>
+<p>Here’s what <code>tailscale status --json</code> and <code>tailscale debug prefs</code> dumped out (tailnet owner and DNS suffix redacted):</p>
+<pre><code data-language="text">BackendState:         Running
+CurrentTailnet.Name:  [a Gmail address]
+Owner LoginName:      [the same Gmail address]
+Self.HostName:        5G_modem_Gen2
+Self.DNSName:         telstra-black-[my surname].tail[xxxxxx].ts.net.
+Self.TailscaleIPs[0]: 100.88.10.118
+Self.Online:          True
+Self.Created:         2026-11-25T12:59:03.571039145Z   (13:59:03 Czech time)
+Self.AllowedIPs:      100.88.10.118/32, fd7a:115c:a1e0::5e3b:a77/128,
+                      192.168.1.0/24, 0.0.0.0/0, ::/0
+Self.ExitNodeOption:  True
+Self.KeyExpiry:       None
+
+WantRunning:          True
+AdvertiseRoutes:      0.0.0.0/0, ::/0, 192.168.1.0/24
+AutoUpdate:           Check: true, Apply: true</code></pre>
+<p>That’s not an accidental leftover test login:</p>
+<ul>
+<li>The router’s own hostname is <code>5G_modem_Gen2</code>. Tailscale uses that by default unless the tailnet admin manually renames the node. Someone typed <code>telstra-black-[my surname]</code> into the admin panel.</li>
+<li><code>AdvertiseRoutes: 192.168.1.0/24</code> exposes my entire home LAN to the tailnet. Once approved, anything on that tailnet can reach any device in my house.</li>
+<li><code>0.0.0.0/0, ::/0</code> with <code>ExitNodeOption: True</code> (and approved) turns my router into an exit node — anyone in that tailnet can route their internet traffic through my SIM and mobile IP.</li>
+<li><code>KeyExpiry: None</code> disables Tailscale’s default 180-day re-auth, so the access never expires.</li>
+<li><code>AutoUpdate: Apply: true</code> makes sure the client keeps itself up to date and doesn’t quietly break months later.</li>
+</ul>
+<h2 id="timeline">Timeline</h2>
+<p>The overlay file timestamps reconstruct 25 November pretty cleanly (Czech time):</p>
+<table>
+<thead>
+<tr>
+<th>Time</th>
+<th>What happened</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>25 Nov</td>
+<td>My Bazoš inquiry reaches the seller, with my name and email</td>
+</tr>
+<tr>
+<td>13:49</td>
+<td>Fresh SSH host key generated (<code>/etc/dropbear/dropbear_rsa_host_key</code>) — router was reset or freshly set up</td>
+</tr>
+<tr>
+<td>13:53</td>
+<td>Tailscale 1.98.2 binary (UPX-packed OpenWrt build) written to <code>/usr/bin/tailscale</code> in the overlay</td>
+</tr>
+<tr>
+<td>13:54</td>
+<td><code>/etc/config/tailscale</code> written and enabled at boot (<code>S80tailscale</code>)</td>
+</tr>
+<tr>
+<td>13:59</td>
+<td>Node joins the tailnet (<code>Self.Created</code>)</td>
+</tr>
+<tr>
+<td>21:53</td>
+<td>Last update to Tailscale’s state file</td>
+</tr>
+<tr>
+<td>26 Nov afternoon</td>
+<td>We agree on the sale over email; he offers to set up “your own VPN running on the router”</td>
+</tr>
+<tr>
+<td>27 Nov 07:43</td>
+<td>Router still online at the seller’s, refreshes its Tailscale relay map shortly before shipping</td>
+</tr>
+<tr>
+<td>30 Nov 22:01</td>
+<td>I capture the state on my desk: Tailscale still running, node online</td>
+</tr>
+</tbody>
+</table>
+<p>So it was joined to the tailnet and named after me the day I messaged him, before I’d even agreed to buy it. A factory reset would have wiped the login since the state lives in the writable overlay — though Tailscale is also baked into the read-only rootfs on these units, so it’s always sitting right there.</p>
+<h2 id="not-just-my-router">Not just my router</h2>
+<p>There were seven other devices in that same tailnet. A few looked like normal personal gear (Android phones, a couple of Windows PCs), and three were routers — all online, all advertising themselves as exit nodes:</p>
+<ul>
+<li><code>telstra</code></li>
+<li><code>openwrt</code></li>
+<li><code>testra-black-[another surname]</code>, hostname <code>5G_modem_Gen2</code>, created 7 November 2026.</li>
+</ul>
+<p>Same model, same naming pattern, and a typo (<code>testra</code>) that makes it pretty obvious it was typed by hand. I’m obviously not publishing the other buyer’s surname, but if you bought a black Telstra 5G Modem 2 from a Slovak seller in early November, go check your router.</p>
+<h2 id="asking-the-seller">Asking the seller</h2>
+<p>Right after saving the logs, I emailed him asking why Tailscale was installed and named <code>telstra-black-[my surname]</code>. Highlights from his replies (translated from Slovak):</p>
+<blockquote>
+<p><em>What? What Tailscale??</em></p>
+<p><em>Firstly, that’s not my email, and secondly, when you write to someone, you say hello first ;-)</em></p>
+<p><em>In the DNS name I see [my surname], but not the full name. Next reasonable question? You’d better make sure it keeps working.</em></p>
+</blockquote>
+<p>When I replied with the 25 November 13:59 timestamp and asked what it was for, radio silence.</p>
+<p>Fair enough, it’s only my surname, not my full name. Just happens to be my surname, on a router I inquired about that exact day, typed by hand into a tailnet where another unit of the exact same model has someone else’s surname on it.</p>
+<h2 id="was-it-actually-used">Was it actually used?</h2>
+<p>Honestly, I don’t know, and I don’t want to claim more than the logs show:</p>
+<ul>
+<li>System logs on the router don’t track Tailscale logins and didn’t go back to 25 November anyway.</li>
+<li>Firewall counters only covered the 44 minutes since the last reboot. Zero packets went through <code>ts-forward -i tailscale0</code> in that window (no LAN or exit-node forwarding). About a dozen packets hit the router itself over <code>tailscale0</code>, which can just be normal tailnet chatter.</li>
+<li>Tailscale’s control plane knows if and when the node was used, and only the tailnet owner can see that.</li>
+</ul>
+<p>What’s unambiguous is what the config <em>allowed</em>: full access to my LAN, full exit-node routing through my mobile connection, and — as it turned out — a root shell with no password.</p>
+<h2 id="the-rest-of-the-firmware">The rest of the firmware</h2>
+<p>At that point I didn’t trust a single byte on the box, so I pulled the backup apart offline. It wasn’t just the seller’s Tailscale setup. These resold units ship with a heavily hacked-up Fibocom/Arcadyan image, and I can’t tell what this seller added versus whoever built the “unlocked” base firmware he flashed.</p>
+<h3 id="passwordless-root-on-port-23">Passwordless root on port 23</h3>
+<p><code>/etc/init.d/telnetd</code> is enabled at boot in the read-only squashfs and launches:</p>
+<pre><code data-language="sh">telnetd -F -l /bin/ash</code></pre>
+<p><code>-l /bin/ash</code> skips authentication completely — connect to port 23 and you’re root. <code>netstat</code> showed it bound to <code>:::23</code> (every interface).</p>
+<p>So anyone on Wi-Fi gets instant root. Pair that with the Tailscale firewall rules on the same router — the very first rule in <code>INPUT</code> jumps to <code>ts-input</code>, which accepts everything coming in over <code>tailscale0</code>:</p>
+<pre><code data-language="text">-A INPUT -j ts-input
+-A ts-input -i tailscale0 -j ACCEPT</code></pre>
+<p>Anyone on that tailnet could literally run <code>telnet 100.88.10.118</code> and drop straight into a root shell. Obviously I didn’t test it from inside their tailnet, it just falls straight out of the rules.</p>
+<p>A few other daemons were also bound to all interfaces instead of localhost:</p>
+<ul>
+<li><code>atcid</code> on TCP 17171 (the modem’s AT command daemon, even though its own client only talks to <code>127.0.0.1</code>)</li>
+<li><code>modem_webapi</code> on 10240</li>
+<li>two Wi-Fi Alliance test agents (<code>wfa_dut</code>) on 8000 and 8080</li>
+</ul>
+<h3 id="a-modified-kernel-with-a-hidden-boot-loop-check-and-licence-lock">A modified kernel with a hidden boot-loop check and licence lock</h3>
+<p>Both A/B boot slots had a rebuilt kernel dated 20 April 2026. I diffed it function by function against Fibocom’s own kernel source built with the same config, and found three changes:</p>
+<ul>
+<li><strong>Hidden start check:</strong> right after mounting root, the kernel checks if <code>/bin/modem_status</code> exists (never reads it, just checks existence). If it’s missing, the kernel reboots in an infinite loop before userspace starts. Flash clean OpenWrt and you get a boot loop.</li>
+<li><strong>RSA activation lock:</strong> on boot, the kernel verifies a raw activation blob in <code>proinfo</code> tied to the chip serial number. Fail that check and it reboots itself after ~5 minutes — DRM on the reseller’s firmware, enforced in kernel space.</li>
+<li><strong>Two exported UDP lookup helpers</strong> (the kind transparent proxies hook into) and <code>/proc/ccci_*</code> entries showing the lock state.</li>
+</ul>
+<p>To be fair, I didn’t find any kernel-level spyware or packet exfiltration — the kernel patches are about locking the firmware to paid units. Four userspace binaries (<code>modem_status</code>, <code>modem_webapi</code>, <code>tailscaled</code>, <code>xray</code>) are packed with <code>HNXYWIFI</code> stamped in the packer header.</p>
+<h3 id="remote-script-hooks">Remote script hooks</h3>
+<p><code>/etc/init.d/arc_antenna_switch</code> — supposedly just the script that switches internal/external antennas — had config pointing at a public GitHub repo (<code>HNXYWIFI/test4</code>, <code>back.sh</code>) to fetch and execute hourly until a cut-off date. On my build <code>start()</code> didn’t actually invoke it, and when I checked the repo it just wrote a test file, but the plumbing for remote code execution across every unit is sitting right there. On top of that, <code>dfota</code> can run an updater from <code>/data/delta.zip</code>, and <code>1restore</code> blindly unpacks <code>/data/sysupgrade.tgz</code> if present.</p>
+<h3 id="and-a-pile-of-random-extras">And a pile of random extras</h3>
+<p>Baked straight into the read-only image:</p>
+<ul>
+<li>OpenClash, PassWall, PassWall2, SSR-Plus, xray, hysteria, kcptun</li>
+<li>WireGuard</li>
+<li>Tailscale + LuCI app (in read-only squashfs, so it survives a factory reset)</li>
+<li><code>3ginfo-lite</code> with web forms to rewrite the IMEI and send raw AT commands</li>
+<li>SMS forwarding</li>
+<li><code>adbd</code> over USB</li>
+</ul>
+<p>Most of it wasn’t running, sure, but I don’t want any of that sitting on my router.</p>
+<p>There are also some genuinely dangerous stock utilities lying around. <code>/sbin/firstboot_full</code> wipes the IMEI and RF calibration partition. Stock A/B <code>sysupgrade</code> copies bootloaders and modem firmware across slots. One mount script reformats calibration partitions if mounting throws an error.</p>
+<p>And “secure boot” is theater on this board: every signed image uses MediaTek’s default SDK test keys (whose private keys are public), and the boot ROM has <code>sbc_en = 0</code> anyway.</p>
+<h2 id="what-i-did">What I did</h2>
+<p>First I dumped the evidence before changing anything — <code>tailscale status --json</code>, prefs without keys, running processes, interfaces, firewall rules, open sockets, overlay file list, and syslog — and hashed them:</p>
+<pre><code data-language="text">a573a427757ed5359d855fdef712189f465728d331d60ccbb72ccb6c0cc4ff59  status.json
+cd291f41ec85877d78b7aeb7b5b586b6af1c540c5e814dac7e95b1e7b9a92ffa  settings-no-keys.json
+846baf0e304487486d966d7aec608d8c564558d38949bc816c22f0c125f490c6  router-state.txt
+74f39fcb456412d449e4098230d06cf6917f595265239c282d6150136ef6116a  overlay-files.txt</code></pre>
+<p>That same evening I killed Tailscale, disabled <code>telnetd</code>, and stopped trusting the firmware completely. Playing whack-a-mole with services on a sketchy reseller image isn’t a real fix, so I wiped everything above the bootloader and replaced it with official OpenWrt 25.12 and my own Linux 6.12 port. Only the minimum vendor blobs the 5G modem actually needs are left. That’s <a href="https://blog.euhe.eu/posts/telstra-5g-modem-2-linux-6-12/">Part 2</a>, and everything’s up on GitHub at <a href="https://github.com/dpusta/telstra-5g-modem-2">dpusta/telstra-5g-modem-2</a>.</p>
+<h2 id="if-you-bought-one-of-these">If you bought one of these</h2>
+<p>SSH into your router and run these:</p>
+<pre><code data-language="sh"># Check for Tailscale or other tunnels
+tailscale status 2&gt;/dev/null; ls -la /etc/tailscale /overlay/upper/etc/tailscale 2&gt;/dev/null
+ps w | grep -E '[t]ailscale|[z]erotier|[w]ireguard|[f]rp|[x]ray'
+
+# Check for passwordless root telnet on port 23
+netstat -tlnp | grep -E ':23 '
+ls -la /etc/rc.d/ | grep -i telnet
+
+# Check authorized SSH keys
+cat /etc/dropbear/authorized_keys 2&gt;/dev/null</code></pre>
+<p>If Tailscale is logged in to someone else’s account, save the output first, then lock it down:</p>
+<pre><code data-language="sh">tailscale logout
+/etc/init.d/tailscale stop; /etc/init.d/tailscale disable
+/etc/init.d/telnetd stop;   /etc/init.d/telnetd disable
+passwd</code></pre>
+<p>That only closes the doors I noticed — the real fix is replacing the firmware. Just read <a href="https://github.com/dpusta/telstra-5g-modem-2/blob/main/docs/FINDINGS.md">FINDINGS.md</a> before you flash anything: there’s no proven USB unbrick method for this router, and a couple of the stock scripts will happily nuke your IMEI and RF calibration if you touch them.</p>
+</div></div>
