@@ -1,0 +1,143 @@
+<div id="readability-page-1" class="page"><div id="main">
+
+
+
+
+<article>
+  
+
+  
+
+  <div><p>Most software presumes that everything around it can change. This is an idea I’m radically challenging with some of my work such as in <a href="https://fzakaria.com/2026/12/03/stop-linking-by-symbol">reducing the startup overhead for dynamically linked binaries</a>.</p>
+
+
+
+<p>Nix is <u>beautiful</u> and immutable. Once built, nothing changes. Any small change you make cascades up through the dependency graph, triggering rebuilds of everything that depends on it, like some fractal pattern unfolding through the store.</p>
+
+<video autoplay="" loop="" muted="" playsinline="" width="1280" height="720">
+  <source src="https://fzakaria.com/assets/images/for_nix_rebuild_cascade.mp4" type="video/mp4">
+  <a href="https://fzakaria.com/assets/images/for_nix_rebuild_cascade.mp4">Animation: the closure of ansible-core drawn as a tree. The camera starts on libunistring-1.4.2, the one store path that changed, and pulls back one reference at a time through glibc, zlib, sqlite and python3. At each step the parent's other references bloom out of it, coloured orange where they must be rebuilt. It ends on ansible-core, with 107 of its 112 store paths rebuilt at 64,114 places in the tree.</a>
+</video>
+
+<p>Despite this lovely property, most software is not designed to take advantage of it.</p>
+
+<p>Nixpkgs is <a href="https://www.winehq.org/">Wine</a> for <a href="https://refspecs.linuxfoundation.org/FHS_3.0/fhs/index.html">FHS</a> software.</p>
+
+<p>Despite the largess of packages in <a href="https://github.com/NixOS/nixpkgs">Nixpkgs</a>, most of them still rely on the compatibility layer to function correctly within the store-model. They are written for a filesystem with <code>/usr/lib</code> and <code>/etc</code>, where files get replaced underneath you, and we run them on Nix through a compatibility layer.</p>
+
+<p>We need to stop writing software <strong>WITH</strong> Nix but rather <strong>FOR</strong> Nix.</p>
+
+<p><a href="https://fzakaria.com/assets/images/for_nix_change_my_mind_meme.png"><picture><source type="image/webp" srcset="https://fzakaria.com/assets/images/derived/for_nix_change_my_mind_meme-702w.webp 702w, https://fzakaria.com/assets/images/derived/for_nix_change_my_mind_meme-964w.webp 964w" sizes="(min-width: 1081px) 702px, 100vw"><img src="https://fzakaria.com/assets/images/for_nix_change_my_mind_meme.png" alt="Change my mind meme. A man sits at a table on a campus lawn behind a sign that reads &quot;nixpkgs is Wine for FHS software. Change my mind&quot;." loading="lazy" decoding="async" width="964" height="722" srcset="https://fzakaria.com/assets/images/derived/for_nix_change_my_mind_meme-702w.png 702w, https://fzakaria.com/assets/images/for_nix_change_my_mind_meme.png 964w" sizes="(min-width: 1081px) 702px, 100vw"></picture></a></p>
+
+<p>What is the Wine compatibility layer for FHS software? It is the <code>substituteInPlace</code>, <code>wrapProgram</code>, <code>patchShebangs</code>, and <code>patchelf</code> tools that adapt software expecting a mutable filesystem to the immutable Nix store.</p>
+
+<p>We ported the software <em>with</em> Nix. Nobody ported it <em>for</em> Nix.</p>
+
+<p>Why am I making such a distinction? The difference between “with” and “for” Nix can be profound.</p>
+
+<p>Software written <em>for</em> Nix can assume immutability, predictable paths, and a fully known dependency graph. It can skip the compatibility layer entirely, leading to faster startup times, simpler code, and fewer runtime surprises.</p>
+
+<p>Let’s look at one real program first: <code>ansible</code> from nixpkgs.</p>
+
+<div><pre><code data-language="console">$ nix build nixpkgs#ansible
+
+$ file result/bin/ansible
+result/bin/ansible: a /nix/store/8favl12d…-bash-5.3p9/bin/bash -e script, ASCII text executable
+
+$ wc -l &lt; result/bin/ansible
+111
+</code></pre></div>
+
+<p>In order to run <code>ansible</code>, Nixpkgs builds a wrapper script that sets up the environment correctly. It prepends 18 directories to <code>PATH</code> and performs other necessary environment adjustments before invoking the real entry point.</p>
+
+<p>That “entry point” is the upstream Python script with one line injected by <a href="https://github.com/NixOS/nixpkgs/blob/master/pkgs/development/interpreters/python/wrap-python.nix"><code>wrap-python.nix</code></a>:</p>
+
+<div data-lang="python"><pre><code data-language="python">#!/nix/store/9qkpw966…-python3-3.13.18/bin/python3.13
+# -*- coding: utf-8 -*-
+import sys;import site;import functools;sys.argv[0] = '/nix/store/1y48rvcj…-python3.13-ansible-core-2.21.1/bin/ansible';functools.reduce(lambda k, p: site.addsitedir(p, k), ['/nix/store/1y48rvcj…-python3.13-ansible-core-2.21.1/lib/python3.13/site-packages','/nix/store/yqrymwyh…-python3.13-ansible-13.7.0/lib/python3.13/site-packages','/nix/store/j0diqhis…-python3.13-passlib-1.9.3/lib/python3.13/site-packages', … 75 more … ], site._init_pathinfo())</code></pre></div>
+
+<p>Nixpkgs adds 78 <code>site-packages</code> directories to <code>sys.path</code> in that single line. Python will then search each of those directories for the modules it needs, one by one. 🐌</p>
+
+<p>This is despite us knowing exactly where every module lives at build time. 🤦</p>
+
+<p><em>We will see shortly how Nix can leverage that knowledge to avoid all this redundant searching.</em></p>
+
+<p>Nothing is unique to Python here. Every language has some equivalent to <code>sys.path</code> or <code>PATH</code> that it searches for modules, libraries, or binaries at runtime.</p>
+
+<p>I ran <code>strace</code> over the <code>--version</code> flag of fifteen programs from nixpkgs and counted the file lookups that came back <code>ENOENT</code>. 
+This is a measure of the redundant work each program does while trying to locate its dependencies.</p>
+
+<figure title="Failed file lookups while printing a version number, for fifteen nixpkgs programs. jekyll: 8,167 of 20,796 file syscalls. cloc: 3,923 of 4,132. eslint: 982 of 2,043. exiftool: 817 of 894. nix: 642 of 773. ansible: 563 of 5,395. aws: 560 of 8,002. asciidoctor: 518 of 4,879. poetry: 514 of 7,364. tsc: 410 of 485. prettier: 407 of 508. yt-dlp: 388 of 4,580. httpie: 229 of 3,226. curl: 189 of 225. git: 34 of 46."><a href="https://fzakaria.com/assets/figures/2cc2e05826766022.svg" draggable="false" title="Open this figure on its own"></a>
+</figure>
+
+<p>We are doomed to repeat needless work. <code>jekyll</code> asks the filesystem for a file that is not there 8,167 times before it prints its version, and <code>cloc</code> fails 95% of its lookups. The waste grows with every dependency, and on a slow or networked filesystem each of those misses is a round trip.</p>
+
+<p>The problem goes beyond just redundant lookups. It is compounded by the fact that many programs do not trust their own caches and repeatedly re-validate files that are guaranteed not to change, leading to unnecessary computation and I/O overhead.</p>
+
+<p>A classic example is Python’s handling of compiled bytecode. Even though the source files are in the immutable <code>/nix/store</code>, Python still opens and reads them to verify that the cached <code>.pyc</code> files are up to date, resulting in unnecessary I/O.</p>
+
+<p><code>aws --version</code> for instance re-reads and hashes 869 source files, only to confirm that the <code>.pyc</code> files it already has are still valid.</p>
+
+<blockquote>
+  <p><strong>Aside</strong>
+Python already has the fix: <a href="https://peps.python.org/pep-0552/">PEP 552</a> defines an <em>unchecked</em> hash mode for sources that cannot change. Nixpkgs does not use it, because <code>SOURCE_DATE_EPOCH</code> makes <code>compileall</code> default to the <em>checked</em> mode.</p>
+</blockquote>
+
+<p>The idea of doing needless work is not hard to grasp. Nothing here is incredibly novel and most already have solutions in place for their respective ecosystems.</p>
+
+<div><table>
+  <thead>
+    <tr>
+      <th>Runtime</th>
+      <th>Searches</th>
+      <th>Somebody’s fix</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>ELF</td>
+      <td><code>RUNPATH</code> × <code>NEEDED</code></td>
+      <td><a href="https://fzakaria.com/2022/03/14/shrinkwrap-taming-dynamic-shared-objects">Shrinkwrap</a>, Guix’s <a href="https://guix.gnu.org/en/blog/2021/taming-the-stat-storm-with-a-loader-cache/">per-package loader cache</a></td>
+    </tr>
+    <tr>
+      <td>JVM</td>
+      <td><code>CLASSPATH</code></td>
+      <td><a href="https://fzakaria.com/2024/11/08/jvm-boot-optimization-via-javaindex">JarIndex</a>, AppCDS</td>
+    </tr>
+    <tr>
+      <td>Python</td>
+      <td><code>sys.path</code></td>
+      <td><code>sys.meta_path</code> finders, PEP 552</td>
+    </tr>
+    <tr>
+      <td>Node</td>
+      <td><code>node_modules</code>, walking up to <code>/</code></td>
+      <td><a href="https://yarnpkg.com/features/pnp">Yarn Plug’n’Play</a></td>
+    </tr>
+    <tr>
+      <td>Ruby</td>
+      <td><code>$LOAD_PATH</code> × gems</td>
+      <td><a href="https://github.com/Shopify/bootsnap">bootsnap</a></td>
+    </tr>
+    <tr>
+      <td>Shell</td>
+      <td><code>PATH</code></td>
+      <td><a href="https://github.com/abathur/resholve">resholve</a></td>
+    </tr>
+  </tbody>
+</table></div>
+
+<p>The twist with Nix is that these tables can be precomputed and guaranteed to be correct, because the inputs are immutable. There is no need for invalidation logic or runtime checks. They reside in the <code>/nix/store</code> and are inputs like any other.</p>
+
+<p>Nix changed how we build software. It has barely changed the software we build.</p>
+
+<p>We need to think beyond using Nix purely for its reproducibility guarantees and start designing software that is purpose-built for the immutability and precomputed knowledge that the Nix store provides.</p>
+
+<p>Those who cannot remember the past are condemned to repeat it. Our programs cannot remember their own build, so they repeat it on every start.</p>
+
+<p>We need software purpose-built for Nix. 🩷</p>
+</div>
+
+  
+</article>
+</div></div>
