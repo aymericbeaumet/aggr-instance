@@ -1,0 +1,273 @@
+---
+title: 'Cohere Transcribe 2: Open-Weight Speech Recognition'
+link: https://cohere.com/blog/transcribe-2
+source: hnrss-org
+published: 2026-12-07T19:49:54Z
+updated: 2026-12-07T19:49:54Z
+first_seen: 2026-12-07T21:43:23.387920361Z
+authors:
+- handfuloflight
+content: extracted
+html: 2026-12-07-cohere-transcribe-2-open-weight-speech-recognition.html
+remote_preview:
+  url: https://cdn.sanity.io/images/rjtqmwfu/web3-prod/37b39b4dbc602a7cf4db2d5034439fec63629787-3840x2160.png?rect=0,72,3840,2016&w=1200&h=630&q=80&fit=crop&auto=format
+  alt: 'Cohere Transcribe 2: Open-Weight Speech Recognition | Cohere'
+---
+
+The next frontier in automatic speech recognition (ASR) is accuracy in real-world conditions — where people speak across languages, accents and variable acoustic environments.
+
+Today, we’re releasing **[Cohere Transcribe](https://cohere.com/transcribe) 2 and Transcribe 2 Nano**, two open-weight models that set a new standard for transcription accuracy and efficiency.
+
+- **Transcribe 2** achieves the lowest word error rate (WER) of any open model across English and multilingual benchmarks, including evaluations of far-field audio, long-form transcription, accented English and code-switching. It also delivers best-in-class word-level timestamp accuracy.
+- **Transcribe 2 Nano** matches the accuracy of the original Transcribe at just a quarter of its size, frequently matching or outperforming leading proprietary APIs.
+
+Both models deliver significant throughput improvements and introduce several features requested by our community and enterprise partners: best-in-class word-level timestamps, automatic language detection and configurable verbatim and clean transcription modes.
+
+Both models are released under Apache 2.0, with the flexibility to run them on-device, in your own cloud environment or through [Cohere Model Vault](https://cohere.com/model-vault).
+
+Try Transcribe 2 on your own audio in our [Hugging Face Space](https://huggingface.co/spaces/CohereLabs/cohere-transcribe-2.0) or [download the weights](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) to run it yourself.
+
+## Snapshot
+
+| Model ID                                                                                                                                                                                              |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2B (Transcribe 2) 450M (Transcribe 2 Nano)                                                                                                                                                            |
+| conformer-based encoder-decoder. New FastConformer variant (+RoPE, RMSNorm, SwiGLU) with GQA decoder                                                                                                  |
+| audio waveform → log-Mel spectrogram                                                                                                                                                                  |
+| transcribed text; timestamps                                                                                                                                                                          |
+| supervised cross-entropy on output tokens; Bayes Risk CTC for timestamp prediction; trained from scratch                                                                                              |
+| trained on 14 languages:  - **European:** English, French, German, Italian, Spanish, Portuguese, Greek, Dutch, Polish - **APAC:** Chinese (Mandarin), Japanese, Korean, Vietnamese - **MENA:** Arabic |
+| Supported                                                                                                                                                                                             |
+| Supported                                                                                                                                                                                             |
+| Apache 2.0                                                                                                                                                                                            |
+
+## Performance
+
+Transcribe 2 is now the highest-ranked open-weight model on the Hugging Face Open ASR Leaderboard, across both English and multilingual evaluation tracks. On the seven public English datasets, Transcribe 2 achieves a WER of 4.39% — a 1.87 percentage point reduction from the original Cohere Transcribe (03-2026) and 3.45 percentage points from open-source heavyweights like OpenAI Whisper large-v3. Across six European languages, it achieves a WER of 2.55%, even edging out MAI-Transcribe-2.
+
+Transcribe 2 Nano also manages to outperform commercial APIs including ElevenLabs Scribe v3 and Mistral Voxtral Mini Transcribe 3 on English, with a WER of 5.22%.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/ed2f75b4818e78c8666de2efb078d3a993831560-3140x1804.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 1. [Hugging Face Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)** English (7-dataset average). Figures correct as of publication. Word error rate (%), lower is better.
+
+> #### “Transcribe 2 is a huge leap forward in transcription. The jump in capability, accuracy, and speed makes this one of the most impressive model releases I’ve seen.”
+>
+> — Neil Chudleigh, Founder, Superwhisper
+
+| Model | Av.  | PT   | IT   | NL   | ES   | DE   | FR |
+| ----- | ---- | ---- | ---- | ---- | ---- | ---- | -- |
+| 2.45  | 2.96 | 2.38 | 2.56 | 1.81 | 1.99 | 3.00 |    |
+| 2.55  | 2.57 | 2.56 | 2.97 | 1.86 | 2.07 | 3.28 |    |
+| 2.61  | 2.71 | 2.99 | 3.16 | 1.83 | 1.88 | 3.10 |    |
+| 2.79  | 2.92 | 2.59 | 3.14 | 2.22 | 2.42 | 3.42 |    |
+| 3.62  | 3.91 | 3.20 | 4.67 | 2.59 | 3.18 | 4.18 |    |
+| 3.65  | 4.22 | 3.89 | 4.29 | 2.45 | 3.07 | 3.97 |    |
+| 3.77  | 3.83 | 3.69 | 4.09 | 2.66 | 3.42 | 4.92 |    |
+| 4.50  | 4.21 | 4.68 | 5.03 | 2.92 | 4.02 | 6.15 |    |
+| 4.98  | 4.67 | 5.77 | 6.88 | 3.21 | 4.04 | 5.34 |    |
+
+Figure 2. **Multilingual transcription accuracy.** Hugging Face Open ASR Leaderboard for six European languages. Word error rate (%), lower is better.
+
+On FLEURS, Transcribe 2 averages 2.99% WER across 14 languages — more than 40% lower than both OpenAI Whisper large-v3 and NVIDIA Nemotron 3.5 Transcribe, and within just 0.3 percentage points of Microsoft MAI-Transcribe-2 and ElevenLabs Scribe v3.
+
+For Arabic — one of the hardest languages to transcribe because of its many regional dialects — Transcribe 2 and Nano score 19.96% and 22.29% respectively on the Open Universal Arabic ASR Leaderboard, each surpassing Cohere Transcribe Arabic, which led the leaderboard when it launched in July. For Arabic-language users, this means you no longer need a dedicated model for premium performance.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/7c8bdc9e7089dc0a3754c51c98b37228c4941ad2-3140x1684.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 3. Multilingual transcription accuracy.** [FLEURS](https://huggingface.co/datasets/google/fleurs) is a public multilingual speech benchmark developed by Google, comprising parallel speech recordings across 102 languages, with approximately 12 hours of speech per language. Results shown represent the average word error rate (WER %) across 14 evaluated languages; lower is better.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/60ee6ee9401d0af1e8ffa35f8460aea24add4fc0-3140x1684.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 4. Arabic transcription accuracy.** The [Open Universal Arabic ASR Leaderboard](https://huggingface.co/spaces/elmresearchcenter/open_universal_arabic_asr_leaderboard) evaluates performance across six public test sets covering Modern Standard Arabic and regional dialects, including Egyptian, Gulf, Levantine and Maghrebi Arabic, across diverse speech domains and recording conditions. AI71’s Sirocco-ASR-v1 is a fine-tuned derivative of Cohere Transcribe Arabic. Average word error rate (WER %), lower is better.
+
+> “Transcribe 2 delivers impressive accuracy across the diversity of Arabic speech, from Saudi dialects to Modern Standard Arabic… Its robustness makes it a compelling foundation for Arabic speech applications. We’re excited to build our next diacritization model on it.”
+>
+> Omar Najar, Founder, NAMAA (Network for Advancing Modern Arabic NLP & AI)
+
+> “No other open-weights model in our benchmark transcribes German, French, Spanish, Italian, Portuguese and Dutch as accurately as Transcribe 2. That’s why TypeWhisper now recommends it for local dictation in those languages.”
+>
+> Marco Hillger, Founder, TypeWhisper
+
+> “Cohere Transcribe 2 is the most accurate open model we've ever tested. On real voice memos in 10 languages, it made about a third of the mistakes of other open models, and it comes very close to the best closed ones.”
+>
+> Vojtech Rinik, Founder, Whisper Memos
+
+> “In our testing, Transcribe 2 was by far the best model in the non-English language categories. In English, it was the top open-weights model and performed very competitively against large proprietary audio models.”
+>
+> Harras Mansoor, AI Engineer, Lemon
+
+### Preferred by human evaluators
+
+Beyond WER reporting, we ran head-to-head human evaluations against leading open-weight and commercial models. Evaluators preferred Transcribe 2 in every open-weight comparison, and over several proprietary models including Voxtral Mini Transcribe 3 and Gemini 3.5 Transcribe.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/05a0a87c041a4b26c8c8d7a02970b50897ba6e2f-3140x1804.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 5. Human evaluation against open-weight and commercial models.** Share of pairwise comparisons in which human raters preferred the English transcript from Cohere Transcribe 2 over the other model’s. 50% means no preference; values above 50% favour Transcribe 2.
+
+## Robust to acoustic and linguistic diversity
+
+Real-world speech rarely sounds like clean benchmark audio. Transcribe 2 is built to stay accurate through challenging acoustics, long recordings, diverse accents and conversations that switch between languages.
+
+### Noisy and far-field audio
+
+On CHiME-6, natural multi-speaker conversations recorded with distant microphones, Transcribe 2 outperforms every model we evaluated, including commercial APIs. Its 13.26% WER is 38% lower than ElevenLabs Scribe v3 and 35% lower than OpenAI Whisper large-v3. On Voices-in-the-Wild-Bench, both Transcribe 2 and Transcribe 2 Nano outperform NVIDIA Nemotron 3.5 Transcribe and OpenAI Whisper large-v3.
+
+| Model | CHiME-6 | URGENT 2024 | Voices-in-the-Wild-Bench |
+| ----- | ------- | ----------- | ------------------------ |
+| 13.26 | 6.76    | 4.86        |                          |
+| 14.21 | 10.59   | 5.49        |                          |
+| 14.67 | 9.93    | 7.58        |                          |
+| 14.92 | 8.70    | 5.57        |                          |
+| 15.47 | 6.64    | 3.44        |                          |
+| 15.67 | 9.50    | 7.61        |                          |
+| 17.43 | 10.94   | 7.27        |                          |
+| 20.29 | 13.73   | 8.99        |                          |
+| 21.50 | 9.18    | 4.73        |                          |
+
+**Figure 6. Noisy and far-field transcription robustness.** [URGENT 2024](https://urgent-challenge.github.io/urgent2024/) evaluates speech degraded by noise, reverberation, clipping and bandwidth limits. [CHiME-6](https://www.chimechallenge.org/datasets/chime6) evaluates natural, multi-speaker conversations recorded in domestic environments using distant microphones. [Voices-in-the-Wild-Bench](https://huggingface.co/datasets/zhifeixie/Voices-in-the-Wild-Bench) evaluates English transcription across eight acoustic conditions, including background noise, far-field speech, distortion, echo and audio dropouts. Word error rate (WER %), lower is better.
+
+Transcribe 2 takes the top spot on the Far-Field ASR Leaderboard, which evaluates speech recognition on audio captured at a distance from the speaker. Transcribe 2 marks a 2.21 percentage point lead over the next competitor, Ishiki Labs’ Ishiki-ASR-1.0, and an almost 7 percentage point improvement over Cohere Transcribe (03-2026), which led the leaderboard on its debut earlier this year.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/b18fd36c7c79a4c140e22c88345d1fa294057c68-3140x1444.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 7. Far-field transcription robustness.** [FFASR Leaderboard](https://huggingface.co/spaces/treble-technologies/ffasr) (by Treble Technologies in partnership with Hugging Face). Ishiki-ASR-1.0 is a 13.31B-parameter ensemble speech recognition model that combines multiple open-weight models, including Cohere Transcribe, within a single architecture. Word error rate (WER %), lower is better.
+
+### Long-form transcription
+
+Transcribe 2 and Transcribe 2 Nano lead the open-weight models we evaluated across six long-form English datasets, at 7.77% and 8.20% WER respectively. Both outperform NVIDIA Nemotron 3.5 Transcribe, with 9% and 4% fewer errors, so accuracy holds up across extended recordings common to business and customer service.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/400313d1360b03c28fe7dd2947d7cf5d77770c8b-3140x1444.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 8. Long-form transcription accuracy.** Average word error rate (WER %) across six long-form English datasets: [Earnings-21](https://huggingface.co/datasets/Revai/earnings21) and [Earnings-22](https://huggingface.co/datasets/distil-whisper/earnings22) (earnings calls), [CORAAL](https://oraal.github.io/coraal) (sociolinguistic interviews), [AppTek Call-Center Dialogues](https://huggingface.co/datasets/apptek-com/apptek_callcenter_dialogues) (multi-accent customer-service calls), [Rev16](https://huggingface.co/datasets/distil-whisper/rev16) (podcasts) and [TED-LIUM 3](https://arxiv.org/abs/1805.04699) (TED talks). Lower is better.
+
+### Accents and code-switching
+
+Transcribe 2 stays accurate when speech is accented or switches between languages mid-sentence (code-switching). It posts the lowest error rate of the models compared on EdAcc (conversational English across dozens of accents) and outperforms every commercial API we evaluated on Monsoon en-IN (conversational Indian English). Transcribe 2 Nano beats ElevenLabs Scribe v3 on both, and Microsoft MAI-Transcribe-2 on Monsoon en-IN. On code-switching, common in multinational business settings, Transcribe 2 is the strongest open-weight model by a wide margin: it makes 64% fewer errors than NVIDIA Nemotron 3.5 Transcribe on SwitchLingua and trails only Microsoft MAI-Transcribe-2 on CS-FLEURS.
+
+|       | Accents | Code-switching |       |
+| ----- | ------- | -------------- | ----- |
+| 11.99 | 2.81    | 21.16          | 7.05  |
+| 12.17 | 3.00    | 18.96          | 5.31  |
+| 12.84 | 2.95    | 23.91          | 14.91 |
+| 12.99 | 3.25    | 21.31          | 5.50  |
+| 13.22 | 3.50    | 34.86          | 18.57 |
+| 13.39 | 3.63    | 29.75          | 19.77 |
+| 14.15 | 3.44    | 24.35          | 17.17 |
+| 14.70 | 3.31    | 28.68          | 8.94  |
+| 18.03 | 3.95    | 28.28          | 36.63 |
+
+**Figure 9. Accent and code-switching robustness.** [EdAcc](https://huggingface.co/datasets/edinburghcstr/edacc) (conversational English with regional accents) and [Monsoon en-IN](https://huggingface.co/datasets/VoiceArena/MonsoonASR-Open-ASR-leaderboard-en-IN) (conversational Indian English from more than 1,400 speakers). [CS-FLEURS](https://huggingface.co/datasets/byan/cs-fleurs) (code-switched sentences across nine languages, human-read and synthesized) and [SwitchLingua](https://huggingface.co/datasets/Shelton1013/SwitchLingua_audio) (human-recorded speech mixing English with eight languages). Word error rate (%), lower is better.
+
+### Throughput and efficiency
+
+Transcribe 2 Nano brings leading accuracy to resource-constrained devices and compute-sensitive deployments. It is the most accurate open-weight model under one billion parameters we evaluated on five of six benchmarks, and outperforms the larger NVIDIA Parakeet TDT 0.6B v3 and Alibaba Qwen3-ASR-0.6B on all six, from English transcription and accents to long-form and noisy audio. At just 450M parameters, it also beats two commercial APIs on English: ElevenLabs Scribe v3 and Mistral Voxtral Mini Transcribe 3.
+
+| Model | Open ASR Leaderboard (English) | EdAcc | Monsoon en-IN | Long-form | CHiME-6 | Voices-in-the-Wild-Bench |
+| ----- | ------------------------------ | ----- | ------------- | --------- | ------- | ------------------------ |
+| 5.22  | 12.84                          | 2.95  | 8.20          | 14.92     | 5.57    |                          |
+| 6.08  | 14.03                          | 3.56  | 8.90          | 14.52     | 7.53    |                          |
+| 6.38  | 14.13                          | 3.96  | 10.13         | 16.37     | 8.77    |                          |
+| 6.60  | 14.37                          | 4.23  | 9.69          | 15.37     | 9.67    |                          |
+| 6.84  | 17.19                          | 4.75  | 9.76          | 17.38     | 9.56    |                          |
+
+**Figure 10. Transcribe 2 Nano compared with open-weight models under 1B parameters.** [Hugging Face Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) English (7-dataset average), [EdAcc](https://huggingface.co/datasets/edinburghcstr/edacc) (conversational English with regional accents), [Monsoon en-IN](https://huggingface.co/datasets/VoiceArena/MonsoonASR-Open-ASR-leaderboard-en-IN) (conversational Indian English), long-form English (6-dataset average, as in Figure 7), [CHiME-6](https://www.chimechallenge.org/datasets/chime6) (multi-speaker conversations recorded with distant microphones) and [Voices-in-the-Wild-Bench](https://huggingface.co/datasets/zhifeixie/Voices-in-the-Wild-Bench) (English across eight acoustic conditions). Transcribe 2 Nano runs in verbatim mode with automatic language detection (language=auto); Reson8 Rumble-2-Flash was run on 5-minute chunks. Word error rate (%), lower is better.
+
+> “I’ve been using the Nano variant in Handy for the past few days and I’m very impressed. It’s instant on my Mac and for day-to-day dictation I find it to be basically perfect.”
+>
+> CJ Pais, Founder, Handy
+
+> “Cohere Transcribe 2 fixes the exact things people ask for in real-world dictation — strong multilingual accuracy, automatic language detection, and built-in clean vs. verbatim output, all under Apache 2.0. What surprised us most in testing was Transcribe 2 Nano: getting that level of accuracy at 450M parameters opens the door to fast, high-accuracy transcription on everyday laptops without needing a heavy setup.”
+>
+> Gabriel Stein, Co-founder, OpenWhispr
+
+### Batch-offline throughput
+
+Transcribe 2 and Transcribe 2 Nano set a new Pareto frontier for open-weight speech recognition: no open model we tested is both faster and more accurate than either. Transcribe 2 maintains the lowest English WER and runs at over 8,700× real time, more than 30× faster than the next most accurate model, Ishiki Labs’ Ishiki-ASR-1.0. Nano exceeds 20,000× real time, outpacing NVIDIA Parakeet TDT 0.6B v3 by more than 40% with 20% fewer errors. That means processing large audio archives on fewer GPUs without trading away accuracy.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/d5521797f7c825f25b60b7c080e9a3f158b55193-3140x2044.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 11. Accuracy and throughput of open-weight speech recognition models.** RTFx, the number of seconds of audio transcribed per second of processing time (log scale), against English word error rate (7-dataset average, [Hugging Face Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)). Cohere Transcribe 2, Transcribe 2 Nano and NVIDIA Parakeet TDT 0.6B v3 were evaluated using [Fast-GPU-ASR](https://github.com/SoundsGoodAI/fast-gpu-asr), a GPU-optimized inference engine designed to accelerate transcription throughput. Results measured on NVIDIA H200 GPUs. Up and to the left is better.
+
+### Serving throughput
+
+For online serving, where models must handle multiple concurrent requests, we implemented and optimized the `cohere-transcribe-2.0` architecture in [vLLM](https://github.com/vllm-project/vllm), the most widely used open-source inference server.
+
+Here, we successfully boosted vLLM throughput on long audio 2.5× over our starting point with no loss in accuracy. Transcribe 2 Nano serves at 8,120× real time on a single H100 and Transcribe 2 at 4,310×, ahead of every other model we tested. Transcribe 2 is faster than OpenAI Whisper large-v3-turbo (3,479×), nearly five times faster than NVIDIA Nemotron 3.5 Transcribe (880× at FP8), and 1.56× faster than the previous Cohere Transcribe (03-2026) on roughly the same number of parameters. For customers, that means serving more users on fewer GPUs, at a lower cost per audio-hour.
+
+We also brought forced-alignment word-level timestamps to vLLM (see below), which had no native support for them. Enabling timestamps reduces throughput by just 8% for Transcribe 2 and 20% for Nano, remaining several times more efficient than the next best open models without timestamps.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/11638e830e0c08093addca625307621b5ea93229-3140x1444.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 12. Serving throughput with vLLM.** RTFx, the number of seconds of audio transcribed per second of processing time. Cohere Transcribe 2 and Transcribe 2 Nano run on Cohere’s official vLLM Docker image; other models run on upstream vLLM 0.33. Measured on a single NVIDIA H100 GPU using long-form audio. Higher is better.
+
+## New capabilities
+
+### Timestamps
+
+Word-level timestamps, one of our most requested features, are now built into Transcribe 2 and Transcribe 2 Nano. Both models outperform every other system on the public FA-Bench leaderboards, open-weight and commercial, for both forced alignment and ASR with timestamps.
+
+Timestamps make audio and video searchable. [Video Intelligence](http://www.cohere.com/blog/video-intelligence-preview) in [Cohere Compass](http://www.cohere.com/compass) now lets teams index their video archives and jump straight to the moments that matter.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/b7df2eca963e76a8b47a14e31d143187b0cb25c9-3140x1804.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 13. Forced alignment timestamp accuracy.** Each system is given the reference transcript and returns a start and end time for every word. Mean word timestamp F1 on [FA-Bench](https://www.olewave.com/en/leaderboard/fa-bench) (by Olewave) at a 20 ms tolerance, averaged across four test conditions: [TIMIT](https://catalog.ldc.upenn.edu/LDC93S1) and [Buckeye](https://buckeyecorpus.osu.edu/), each in clean and noisy audio. Board rank is the system’s current position on the public FA-Bench leaderboard.
+
+![](https://cdn.sanity.io/images/rjtqmwfu/web3-prod/a75b4e4f6eebb20aac422ad62cf14fc65b430f2c-3140x1804.png?auto=format&fit=max&q=80&w=1600)
+
+**Figure 14. ASR with timestamps accuracy.** Each system transcribes the audio and returns its own word timestamps, with no reference transcript. Mean word timestamp F1 on [FA-Bench](https://www.olewave.com/en/leaderboard/fa-bench) at a 20 ms tolerance, averaged across the same four test conditions. Board rank is the system’s current position on the public FA-Bench ASR with timestamps leaderboard.
+
+**Figure 15. Video Intelligence**. Compass uses Transcribe to turn recorded meetings into a searchable record of decisions, returning just the minute where something was agreed so anyone can check it against the source.
+
+### Automatic language detection
+
+Transcribe 2 identifies the spoken language automatically, so users don’t need to specify it upfront. Turning on language detection changes WER by no more than 0.37 percentage points on any multilingual benchmark we tested, making for simpler model deployment without forgoing accuracy.
+
+| Benchmark | Language ID specified | Not specified | % Δ |
+| --------- | --------------------- | ------------- | --- |
+| 4.40      | 4.38                  | +0.02%        |     |
+| 2.99      | 2.99                  | 0.00%         |     |
+| 2.06      | 2.06                  | 0.00%         |     |
+| 2.72      | 2.73                  | +0.01%        |     |
+| 6.83      | 6.84                  | +0.01%        |     |
+| 7.42      | 7.05                  | -0.37%        |     |
+| 7.75      | 7.77                  | +0.02%        |     |
+| 20.93     | 20.80                 | -0.13%        |     |
+
+**Figure 16. Transcription accuracy with and without automatic language detection.** Word error rate (%) for Cohere Transcribe 2 where the language is specified in the request, versus where it is not. [FLEURS](https://huggingface.co/datasets/google/fleurs) reflects the average across 14 languages supported by Cohere Transcribe 2. SwitchLingua is the average of eight languages paired with English. Long-form is the average across the same six datasets specified in Figure 7. Lower WER is better.
+
+> “Clean mode is a big reason Cohere Transcribe 2 looks like the best local model for English dictation today. It will be Spokenly’s default offline pick.”
+>
+> Vadim Ahmerov, Founder, Spokenly
+
+## Get started
+
+Transcribe 2 and Transcribe 2 Nano are available today for local on-device use and enterprise-scale cloud deployments, and to North and Compass customers.
+
+**Try the models.** Experience both models for free in our interactive [Hugging Face Space](https://huggingface.co/spaces/CohereLabs/cohere-transcribe-2.0).
+
+**Deploy on your own infrastructure.** Download the open weights from [Hugging Face](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and follow our Transformers quickstart.
+
+**Build with our API.** Get started with a free, rate-limited trial [API key](https://vault.cohere.com/) or provision a dedicated Model Vault for secure production workloads. Generate your first transcription with the code block below:
+
+```bash
+curl https://api.cohere.com/v2/audio/transcriptions \
+  -H "Authorization: Bearer $CO_API_KEY" \
+  -F model=cohere-transcribe-2.0 \
+  -F language=auto \
+  -F response_format=verbose_json \
+  -F 'timestamp_granularities[]=word' \
+  -F file=@your-audio.wav
+```
+
+**Use Transcribe in your favorite applications.** Transcribe 2 is also featured in popular voice dictation applications. [See the full list of supported applications](https://huggingface.co/CohereLabs/cohere-transcribe-2.0).
+
+### Learn more and build with us
+
+You can [download the technical report](http://cohere.com/research/papers/cohere-transcribe-2-0-robust-speech-recognition-with-timestamps-2026-12-07) for detailed benchmark results and methodology, or visit our [documentation](https://docs.cohere.com/docs/transcribe) for implementation and deployment guides.
+
+We’ll be hosting a live Twitch Q&A on December 14, 2026 with our multimodal team, covering model training, deployment and what’s next for audio at Cohere. [Get notified](https://www.twitch.tv/cohere_ai).
+
+### Contributors
+
+*Julian Mack, Ekagra Ranjan, Shaun Cassini, Bharat Venkitesh, Dhruti Joshi, Lawrence Rogers, Timothy Ang, Pierre Richemond, and Acyr Locatelli.*

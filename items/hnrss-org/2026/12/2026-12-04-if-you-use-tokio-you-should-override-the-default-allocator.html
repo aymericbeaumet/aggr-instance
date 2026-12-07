@@ -1,0 +1,286 @@
+<div id="readability-page-1" class="page"><div>
+      <blockquote>
+<p>This is a guest post from Matthew Pope. I spend a lot of time telling folks to not use the default allocator, this post captures a lot of the "why."  — Russell</p>
+</blockquote>
+<blockquote>
+<p><em>AI was used to assist with organizing and editing this post, and was
+especially helpful at criticizing me whenever I contradicted myself.</em></p>
+</blockquote>
+<blockquote>
+<p>Adding a glossary for folks not familiar with the Rust ecosystem — Russell</p>
+</blockquote>
+<p>Glossary:</p>
+<ul>
+<li><a href="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/tokio.rs"><strong>Tokio</strong></a> is an async runtime for the Rust programming language. It's main job is running your code when some async event is ready (e.g. a network packet you were waiting on). In Rust, to use <code>async fn</code> you must use a runtime of some kind. Although not the only async runtime, Tokio is one of the most popular options.</li>
+<li><strong><code>jemalloc</code></strong> is an alternative to the <code>glibc</code> allocator that Rust uses by default. <code>tikv-jemallocator</code> is a crate to make it usable in Rust; it was first used by the TiKV database (hence the name). JEMalloc is optimized for multithreaded applications where <code>glibc</code> malloc is not.</li>
+</ul>
+<p>My team is building a multi-threaded Rust service on Tokio. Our serialization
+and deserialization were many times slower in production than in any benchmark I
+could run locally, and it was jeopardizing the entire project,<sup id="fr-caveat-footnote-1"><a href="#fn-caveat-footnote">1</a></sup>
+but it turned out that the serialization library was only a minor part of the
+problem. Once we figured out that we were seeing symptoms of contention for the
+global allocator, one of the most impactful fixes ended up being very simple.</p>
+<pre><code data-language="rust">#[global_allocator]
+static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;</code></pre>
+<p>With a two-line change to replace the system allocator (glibc's <code>malloc</code>, since
+we run on Linux) with <a rel="external" href="https://crates.io/crates/tikv-jemallocator"><code>tikv-jemallocator</code></a>, we were able to
+cut serialization and deserialization time by more than half at the median and
+by about 40% at p99.</p>
+
+<figure>
+  <a href="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/latency-graph.png" aria-label="Open the full-size latency graph">
+    <img src="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/latency-graph.png" alt="Hourly p50, p90, and p99 server-side latency for the identity operation from September 9 to 18. At the point marked switch to jemalloc, p50 drops from about 20 ms to 9 ms, p90 from about 30 ms to 15 ms, and p99 from about 49 ms to 28 ms, and all three stay flat afterward." width="1245" height="595" loading="lazy" decoding="async">
+  </a>
+  <figcaption><p>Hourly server-side latency percentiles for the identity operation, which is almost entirely serialization and deserialization. Switching the global allocator to <code>jemalloc</code> cut latency by more than half at the median and by about 40% at p99, and it stayed there.</p></figcaption>
+</figure>
+<p>If you have a concurrent Rust application and allocator frames are noticeable in
+your flame graph, one of the first steps you should consider is <a rel="external" href="https://nnethercote.github.io/perf-book/build-configuration.html#alternative-allocators">changing the
+global allocator</a>. Though it was not the only fix we
+needed, it was a simple change with a high payoff.</p>
+<p>This problem is not caused by Tokio, nor is it unique to Tokio. It can happen
+whenever many heap allocations are passed or shared between threads, whether
+you use Tokio, Rayon, <code>std::thread</code>, or anything else that runs work on
+multiple threads. Tokio happens to make it easy to do without even trying.</p>
+<h2 id="the-problem">The problem</h2>
+<p>We're building a service in Rust that runs pluggable business logic against
+structured data, at high request rates and with tight latency targets. Clients
+send requests to it as <a rel="external" href="https://amazon-ion.github.io/ion-docs/">Amazon Ion</a>, which we chose for its rich types,
+self-describing nature, and efficient binary format. Every request takes the
+same path through the service. A Tokio worker reads the HTTP payload,
+deserializes it into our domain model using <a rel="external" href="https://github.com/amazon-ion/ion-rust">ion-rs</a>, and dispatches the
+work to a separate worker pool (the business logic can't share threads with the
+async runtime). The worker pool runs the business logic and hands back a
+response, which a Tokio worker serializes and sends back to the client.</p>
+
+<figure>
+  <a href="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/sequence-diagram.png" aria-label="Open the full-size sequence diagram">
+    <img src="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/sequence-diagram.png" alt="Sequence diagram with three participants: client, Tokio server worker, and business logic worker pool. The client sends an Ion request to the Tokio server worker, which deserializes it and allocates the domain model. The worker dispatches the work to the business logic worker pool, which runs the business logic, drops the request, and allocates the response. The pool returns the response to the Tokio server worker, which serializes it, drops the response, and sends the Ion response to the client." width="1090" height="576" loading="lazy" decoding="async">
+  </a>
+</figure>
+<p>We knew that <code>ion-rs</code> was not as fast as the more mature <code>ion-java</code>. On
+single-threaded tests, <code>ion-rs</code> 1.0.1 read our payloads at a little less than
+half the throughput of <code>ion-java</code>. However, it came as a surprise when some of
+our initial CPU profiles suggested that more than 40% of the total CPU work done
+in production was related to serialization and deserialization, so we started to
+dig deeper.</p>
+<h3 id="replicating-the-problem-in-production">Replicating the problem in production</h3>
+<p>To measure Ion (de)serialization in isolation, we added an identity operation to
+the service. It deserializes an Ion request (ranging 40–400 kB in this case)
+into our domain model, performs trivial business logic (i.e., the identity
+function), and serializes it straight back. Nothing significant happens in the
+request, so changes to Ion (de)serialization show up directly in latency (and we
+have specific metrics for it too), and we can profile it under real load. We
+also have a traffic file that we captured from real-world traffic so that we
+know we have representative data. (The identity operation is also the worst case
+for Ion (de)serialization. More on that later.)</p>
+<p>The identity operation confirmed the problem. Our server-side p50 latency was
+more than 9× the client-side p50 latency of the equivalent identity operation on
+the Java system the service is replacing. Comparing our server-side latency to
+their client-side latency understates the gap, so the real number is
+worse.<sup id="fr-server-side-footnote-1"><a href="#fn-server-side-footnote">2</a></sup> However, a parser that is ~2.3× slower doesn't
+explain a 9× gap, and local benchmarks only confounded the problem. When I
+benchmarked the same payloads single-threaded on a development server with an
+older CPU (Graviton2 rather than the Graviton4 we run in production, but the
+same vCPU count and memory), the results were still much faster than in
+production.</p>
+<h3 id="normalizing-by-the-amount-of-work">Normalizing by the amount of work</h3>
+<p>It is hard to compare a benchmark with production using elapsed time alone. Real
+payloads vary in size and shape, so they don't all do the same amount of work.
+To get a slightly more stable point of comparison, I divided the request size by
+the deserialization time to get a throughput in MB/s.<sup id="fr-throughput-footnote-1"><a href="#fn-throughput-footnote">3</a></sup></p>
+<table><thead><tr><th>Workload</th><th>Binary Ion deserialization throughput</th></tr></thead><tbody>
+<tr><td>Identity operation in production (Graviton4)</td><td>12 MB/s</td></tr>
+<tr><td>Real traffic, where application code dominates (Graviton4)</td><td>28 MB/s</td></tr>
+<tr><td>Same payloads, single-threaded benchmark (Graviton2)</td><td>38 MB/s</td></tr>
+</tbody></table>
+<p>The same deserialization code was more than twice as fast on real traffic as on
+the identity operation. In other words, deserialization got cheaper in
+<em>absolute</em> terms when the requests also had real work to do. This suggested that
+the parser was not the (primary) bottleneck, and I began to suspect that some
+resource had contention that was specific to the Ion (de)serialization portion
+of the code. At first, I suspected thread oversubscription, with threads waiting
+for a free CPU core.</p>
+<h3 id="what-dial9-showed">What dial9 showed</h3>
+<p>We run <a rel="external" href="https://github.com/dial9-rs/dial9">dial9</a> (<a href="https://dial9-rs.github.io/blog/dial9-a-flight-recorder-for-rust/">introduced here</a>) on some of our production
+servers. Having it enabled meant that we didn't have to guess what was going on
+because we had profiles of the service under real load. (dial9 also had
+corresponding Tokio stats and CPU usage for the same time frame.) The first
+thing we were able to rule out was scheduling delay for Tokio tasks. CPU
+utilization was also too low for threads to be waiting on a free core, so the
+slowness had to be the result of waiting rather than computing. Surprisingly, it
+was a CPU flame graph that gave the first concrete evidence of the problem.</p>
+
+<figure>
+  <a href="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/flamegraph.svg" aria-label="Open the interactive flame graph">
+    <img src="https://dial9-rs.github.io/blog/allocator-contention-in-a-tokio-service/flamegraph.svg" alt="CPU flame graph of the identity operation. Wide towers of clone, drop, malloc, and free frames sit under the Ion deserialization and serialization code, while the Ion reader itself is a much smaller part of the graph." width="1200" height="2662" loading="lazy" decoding="async">
+  </a>
+  <figcaption><p>An early CPU flame graph of the identity operation, with service-specific names replaced by placeholders. The preview shows the bottom of the graph; open it for the full, interactive version, where you can zoom in and search for frames.</p></figcaption>
+</figure>
+<p>Most of the samples under <code>ion_rs</code> frames weren't parsing Ion at all. In an
+early profile,<sup id="fr-flamegraph-footnote-1"><a href="#fn-flamegraph-footnote">4</a></sup> ~63% of samples had a clone or drop frame
+on the stack, and ~60% had <code>malloc</code>, <code>free</code>, or <code>realloc</code> on the stack. Only
+~22% were in the reader itself. (These categories overlap, because the allocator
+is called from inside the clones and drops.) Seeing <code>drop_in_place</code>, <code>malloc</code>,
+and <code>free</code> this prominently in a profile is always a red flag.</p>
+<p>You can check this yourself on this flame graph or on your own application's
+profile by finding the inclusive time<sup id="fr-inclusive-footnote-1"><a href="#fn-inclusive-footnote">5</a></sup> for
+<code>^(malloc|free|realloc|calloc)$</code><sup id="fr-symbol-name-footnote-1"><a href="#fn-symbol-name-footnote">6</a></sup>.</p>
+<p>It is worth noting that those frames sit under <code>ion_rs</code> because of the design of
+<code>ion_rs::Element</code>, which makes at least one allocation per node in the tree.
+Charging that cost to <code>ion_rs</code> is fair, even though the parser isn't where the
+time goes.</p>
+<p>I suspected allocator contention (not just excessive memory use), but I didn't
+yet know how to prove it or have a complete explanation for how it would be
+happening. I was discussing the problem with a colleague and shared some of our
+dial9 data, and he pointed out that the time spent in <code>malloc</code> on a CPU profile
+understates the wall-clock cost. If a thread sleeps on a contended allocator
+lock, it's de-scheduled, and a CPU flame graph will not report that time.</p>
+<h2 id="why-freeing-on-another-thread-is-expensive">Why freeing on another thread is expensive</h2>
+<p>Many years ago, I had a computer science class where I had to build a simplified
+memory allocator. Real-world systems are much more sophisticated, and as I was
+trying to understand the observed behavior, I learned a lot about low-level
+system architecture and memory management. What follows is my current
+understanding of what was happening.</p>
+<p>Modern allocators typically use thread-local caches (and often a thread-local
+arena) so that they don't have to acquire a global lock for every <code>malloc</code> and
+<code>free</code>. Allocating and freeing on the same thread is fast because it rarely
+touches anything shared, but when you start freeing memory on a different
+thread, it gets more expensive. The allocator has to return the memory to the
+cache or arena that owns it, which requires synchronizing with the owning
+thread, either through a lock or through atomic operations on a shared list.</p>
+<p>Sharing between threads also affects the L1 and L2 caches, which are usually
+private to each core.<sup id="fr-stalls-footnote-1"><a href="#fn-stalls-footnote">7</a></sup> When one thread builds a tree of small
+nodes and another thread frees them, the cache lines holding those nodes have to
+move from one core to another, which typically takes tens of nanoseconds per
+line.<sup id="fr-core-to-core-footnote-1"><a href="#fn-core-to-core-footnote">8</a></sup> A small allocation can share its cache line with
+other small allocations, and if neighboring allocations are being used by
+different threads, you can also get <a rel="external" href="https://en.wikipedia.org/wiki/False_sharing">false sharing</a>, where two
+cores repeatedly invalidate a cache line even though they aren't logically
+sharing any data.</p>
+<p>You don't have to intentionally pass values between threads for all of this to
+happen because Tokio's work-stealing scheduler moves tasks between worker
+threads, and values that are handed from one task (or worker pool) to another
+get dropped wherever the last reference happens to end up.</p>
+<p>The cross-thread allocation and freeing costs are why the identity operation was
+the worst case for Ion (de)serialization, and why deserialization ran faster on
+real traffic (see the table above). With real traffic, the business logic
+spreads out the allocation-heavy work, whereas the identity operation is nothing
+but allocation-heavy work.</p>
+<h2 id="confirming-the-hypothesis">Confirming the hypothesis</h2>
+<p>I ran a three-way comparison between&nbsp;<code>mimalloc</code>,&nbsp;<code>jemalloc</code>, and the default
+allocator (<code>glibc</code>). Because our existing benchmarks could not reproduce the
+problems we were seeing in production, I created a synthetic workload to more
+accurately reflect the behavior of our production code. It deserialized into the
+domain model in one thread, passed the value to another thread, and then dropped
+it there. I measured the number of requests per second with a fixed payload
+size, varying the thread topology and the allocator. (The configurations use
+different numbers of threads, so compare allocators within a row rather than
+across rows.)</p>
+<table><thead><tr><th>Configuration</th><th>glibc</th><th>jemalloc</th><th>mimalloc</th></tr></thead><tbody>
+<tr><td>Same thread (16 threads)</td><td>80 req/s</td><td>95 req/s</td><td>98 req/s</td></tr>
+<tr><td>8 producer, 8 consumer threads</td><td>32 req/s</td><td>85 req/s</td><td>81 req/s</td></tr>
+<tr><td>16 producer, 16 consumer threads</td><td>66 req/s</td><td>163 req/s</td><td>145 req/s</td></tr>
+</tbody></table>
+<p>When the work stays on one thread, the three allocators are roughly comparable.
+(Although 15–20% slower might be reason enough to stop using <code>glibc</code>.) As soon
+as values are freed on a different thread, <code>glibc</code> is roughly 2.5× slower than
+either of the others.</p>
+<p>Why is <code>glibc</code> so much worse than the others? My best explanation is that
+<code>glibc</code>'s thread-local cache (<code>tcache</code>) is small (7 entries per size class by
+default), so steady, cross-thread traffic overflows the <code>tcache</code> on the freeing
+thread and completely drains the <code>tcache</code> on the allocating thread, so on both
+sides it falls through to the arena that owns the memory, and the allocating and
+freeing threads end up contending for that arena's lock. While holding that
+lock, <code>glibc</code> also takes time to consolidate adjacent free chunks. <code>glibc</code> can
+push small chunks to a "fastbin" with an atomic operation, but still needs to
+consolidate them later in <code>malloc_consolidate</code> (which accounted for ~8% of CPU
+time in our profile). At the time, many of our allocations were too large for
+fastbins. In <code>ion-rs</code> 1.0.1, an <code>ion_rs::Element</code> alone was 128 bytes, and our
+domain model carried <code>Element</code>s.</p>
+<p><code>jemalloc</code> and <code>mimalloc</code> serve small allocations from slabs of fixed-size
+slots, so there's nothing to coalesce.</p>
+<p>The choice of <code>jemalloc</code> over <code>mimalloc</code> was arbitrary. Both represented a
+significant improvement over the current state, and at the time we were just
+looking for improvement rather than perfection. If switching allocators isn't an
+option, raising <code>glibc</code>'s tcache size with
+<code>GLIBC_TUNABLES=glibc.malloc.tcache_count=...</code> might be worth an experiment. We
+didn't try it.</p>
+<h2 id="other-fixes">Other fixes</h2>
+<p>Switching the allocator doesn't fix all of the problems you might see in that
+flame graph. Other fixes include eliminating the intermediate <code>ion_rs::Element</code>
+between the serialized Ion and our domain model, deserializing request payloads
+into a request-scoped arena, moving some of the deserialization work onto the
+worker threads, and contributing performance improvements directly to <code>ion-rs</code>
+(for example, <a rel="external" href="https://github.com/amazon-ion/ion-rust/releases/tag/v1.1.0">v1.1.0</a>). Some of that work is still ongoing, and
+to discuss it all in detail would be too large for one blog post.</p>
+<h2 id="change-log">Change Log</h2>
+<ul>
+<li>2026-12-04: Use "Ion (de)serialization" instead of "serde" to avoid confusion
+with the <code>serde</code> crate. Clarify that the problem isn't specific to Tokio.
+Mention earlier that the system allocator was glibc.</li>
+</ul>
+<section>
+<ol>
+<li id="fn-caveat-footnote">
+<p>I wasn't setting out to write a blog post when this occurred. I was just
+trying to address a latency problem that was so bad it was making the
+project look infeasible, so I was favoring speed and directional accuracy
+over scientific rigor and precision. You'll see this show up in this blog
+post as approximations, inconsistent hardware, and source data for some
+claims that is missing because the source data was deleted by log retention
+policies. <a href="#fr-caveat-footnote-1">↩</a></p>
+</li>
+<li id="fn-server-side-footnote">
+<p>You probably noticed that we tracked the server-side latency rather than the
+client-side latency, even though our goal is ultimately defined in terms of
+client-side latency. The service's network configuration changed several
+times during development, so client-side numbers weren't comparable over
+time. Also, we report p50 latency because it's easy to compare with local
+benchmarks (Criterion reports medians). <a rel="external" href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Statistics-definitions.html#Percentile-versus-Trimmed-Mean">TM99</a> gave similar
+results. <a href="#fr-server-side-footnote-1">↩</a></p>
+</li>
+<li id="fn-throughput-footnote">
+<p>Different shapes do actually require different amounts of work, so using
+throughput is still not a completely fair comparison, but it can still be
+helpful as long as you're aware of the limitations. <a href="#fr-throughput-footnote-1">↩</a></p>
+</li>
+<li id="fn-flamegraph-footnote">
+<p>Although we started using dial9 around this time, the flame graph I am
+sharing was not generated by dial9. I lost the dial9 flame graph from that
+time to an ever-so-punctual S3 lifecycle policy. <a href="#fr-flamegraph-footnote-1">↩</a></p>
+</li>
+<li id="fn-inclusive-footnote">
+<p>In a flame graph generated by <a rel="external" href="https://github.com/jonhoo/inferno">inferno</a>, press Ctrl+F (or click
+"Search") and enter the pattern. The "Matched" percentage is the share of
+samples with a matching frame anywhere on the stack, with nested matches
+counted once. inferno omits frames narrower than its <code>--minwidth</code> setting,
+so generate the flame graph with <code>--minwidth 0</code> if you want a complete
+count. <a href="#fr-inclusive-footnote-1">↩</a></p>
+</li>
+<li id="fn-symbol-name-footnote">
+<p>Note that the symbol names vary by platform and <code>glibc</code> version. On the
+server where this profile data was collected, <code>perf</code> resolved <code>free</code> to the
+versioned alias <code>cfree@GLIBC_2.17</code>. (The suffix is a symbol version, not the
+installed <code>glibc</code>, which was 2.26. You must include that alias if you want
+to replicate my figures for that flame graph.) If you have the wrong names,
+you will end up under-counting, so be sure to check the names in your own
+profile data before trusting any suspiciously small number. <a href="#fr-symbol-name-footnote-1">↩</a></p>
+</li>
+<li id="fn-stalls-footnote">
+<p>When a core needs a cache line that currently belongs to another core's
+cache, it has to wait for that line to arrive. This kind of cache miss is
+called a <em>coherence miss</em>. A stalled access keeps the thread scheduled, so
+while our flame graph doesn't have a "stalled_load" frame, it can hint at
+the stall as extra samples in the function where the stall occurs. This is
+probably why <code>malloc</code>, <code>free</code>, and <code>drop_in_place</code> were so prominent in our
+profiler data. <a href="#fr-stalls-footnote-1">↩</a></p>
+</li>
+<li id="fn-core-to-core-footnote">
+<p>The <a rel="external" href="https://github.com/nviennot/core-to-core-latency">nviennot/core-to-core-latency</a> repo on GitHub has
+a tool for measuring core-to-core latency and published measurements for
+many architectures. <a href="#fr-core-to-core-footnote-1">↩</a></p>
+</li>
+</ol>
+</section>
+
+  </div></div>
