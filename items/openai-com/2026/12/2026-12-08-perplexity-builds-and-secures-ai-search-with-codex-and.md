@@ -1,0 +1,55 @@
+---
+title: Perplexity builds and secures AI search with Codex and Daybreak
+link: https://openai.com/business/customer-stories/perplexity-builds-and-secures-codex
+source: openai-com
+published: 2026-12-08T08:00:00Z
+updated: 2026-12-08T08:00:00Z
+first_seen: 2026-12-08T19:43:47.334185737Z
+labels:
+- startup
+summary: See how Perplexity users complete complex tasks with GPT-6 Astra and GPT-6 Sol, while its engineers build software with Codex and Daybreak.
+content: extracted
+html: 2026-12-08-perplexity-builds-and-secures-ai-search-with-codex-and.html
+remote_preview:
+  url: https://images.ctfassets.net/kftzwdyauwt9/wGvW7AaxivnlRvLvZU7CE/146fd791b18b52b67dbb0a3692357a72/square.png?w=1600&h=900&fit=fill
+---
+
+[Perplexity](https://www.perplexity.ai/) is a work agent that aims to help users “get to done,” says Nate Kupp, Perplexity’s VP of Engineering for Enterprise and Infrastructure. To support that mission, he’s helping build Perplexity’s agentic platform for knowledge work: Computer.
+
+Computer coordinates models, including [GPT‑6 Astra](https://openai.com/index/gpt-6-astra/) and [GPT‑6 Sol](https://openai.com/index/introducing-gpt-6-sol-and-luna/), to help users complete tasks from writing software to creating documents. Perplexity’s team uses Codex and GPT‑6 models to build its software, while Daybreak helps find security issues across systems.
+
+> “We’ve been very excited about the performance of GPT-6 Sol and GPT-6 Astra, especially on coding and software tasks.”
+
+—Nate Kupp, VP of Engineering for Enterprise and Infrastructure, Perplexity
+
+## Completing long-horizon tasks with GPT‑6
+
+“Our goal is to help users get to done, even with very complex, long-range work that may take hours and days,” says Nate. To do that work, Computer gives users a choice of models, including GPT‑6 Astra and GPT‑6 Sol. Users can also have Computer select models for them, matching the level of intelligence to the demands of the task.
+
+Perplexity strives to give users access to the newest model capabilities, and Nate welcomes the launch of GPT‑6.1 Sol. “We’re always trying to push the frontier of performance and quality and lower costs,” he says.
+
+Ultrafast mode offers another way for Perplexity to improve the user experience, particularly in finance, legal, and other workflows where Nate says performance is especially important.
+
+## Handing more of the software development lifecycle to Codex
+
+Perplexity’s engineering team uses [Codex](https://openai.com/codex/) and OpenAI models like GPT‑6 Astra for all software development, including writing code and tests, reviewing code, and examining the security implications of a pull request, according to Nate.
+
+He adds that the team can increasingly “take the entire end-to-end software engineering lifecycle and hand more and more of it to coding agents.”
+
+Engineers primarily run Codex across a fleet of remote development instances. “Engineers are producing code just from their phones on the go and even directly from Slack, triggering work and then having Codex go and spit out pull requests,” says Nate.
+
+## Strengthening platform security with Cyber and Daybreak
+
+Perplexity has been testing Cyber models and the [Daybreak](https://openai.com/daybreak/) cybersecurity platform in extensive security reviews of its product and infrastructure.
+
+> “Cyber and Daybreak have been a huge value to our security team.”
+
+—Nate Kupp, VP of Engineering for Enterprise and Infrastructure, Perplexity
+
+Daybreak helps the security team “connect the dots across many systems,” says Nate. An individual system may not appear to have a security issue on its own, but looking at several systems together can reveal something the team needs to address.
+
+From completing complex tasks to building and reviewing the platform behind them, Perplexity’s work with OpenAI technology supports its goal of helping users ‘get to done.’
+
+## Get OpenAI for Business updates
+
+Product updates, practical guides, upcoming events, and more.

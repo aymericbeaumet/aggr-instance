@@ -1,0 +1,412 @@
+<div id="readability-page-1" class="page"><div>
+                <p>The <a rel="external" href="https://cranelift.dev/">Cranelift</a>-based code generation backend for rustc, <a rel="external" href="https://github.com/rust-lang/rustc_codegen_cranelift">rustc_codegen_cranelift</a>, can build most Rust projects just fine, with a few exceptions due to <a rel="external" href="https://github.com/rust-lang/rustc_codegen_cranelift#not-yet-supported">current limitations</a>, such as incomplete support for <a rel="external" href="https://doc.rust-lang.org/stable/core/arch/index.html">platform-specific intrinsics</a>. But perhaps the most prominent project that it cannot currently compile is the Rust standard library.</p>
+<p>Currently, two patches (<a rel="external" href="https://github.com/rust-lang/rustc_codegen_cranelift/blob/81d9867897fac3ccbd26af70eab6c5c6528c6f60/patches/0027-stdlib-128bit-atomic-operations.patch">1</a>, <a rel="external" href="https://github.com/rust-lang/rustc_codegen_cranelift/blob/81d9867897fac3ccbd26af70eab6c5c6528c6f60/patches/0027-sysroot_tests-128bit-atomic-operations.patch">2</a>) are necessary to compile the standard library with Cranelift. This is because Cranelift doesn't support 128-bit atomics on all targets yet. The x86_64 backend <a rel="external" href="https://github.com/bytecodealliance/wasmtime/pull/9459">has supported them since the end of 2024</a>, but notably, AArch64 support was missing at the time and had an <a rel="external" href="https://github.com/bytecodealliance/wasmtime/issues/10835">open issue</a> asking to support it since mid-2025.</p>
+<p>I was recently tasked with implementing the necessary bits to support 128-bit atomics in the AArch64 backend as part of my starter projects at Trifecta Tech, with the goal to finally get rid of the patches to the Rust standard library.</p>
+<p>This post assumes familiarity with atomic operations and memory orderings. I can recommend Mara's book <a rel="external" href="https://mara.nl/atomics/">Rust Atomics and Locks</a> if you're looking for an introduction into the topic. It also covers some of the ARM specifics that will be introduced in this post.</p>
+<h2 id="atomics-on-arm">Atomics on ARM</h2>
+<p>Before digging into the Cranelift codebase, which was at the time uncharted territory for me, I wanted to take the time to understand which instruction sequences I wanted to emit.</p>
+<p>Fortunately, ARM publishes the <strong>A</strong>rchitecture <strong>R</strong>eference <strong>M</strong>anual on <a rel="external" href="https://documentation-service.arm.com/static/6abbec2a6db85c5e6614a4a1?token=">its website</a>. It's a 124MB PDF with over 17,000 pages, but it will come in handy later when we implement new instructions in Cranelift. I'll be referring to version M.d from September 2026.</p>
+<p>Atomics on 64-bit ARM are not very different than on other architectures: The base instruction set contains instruction pairs <code>ldar</code>/<code>stlr</code> (64-bit) and <code>ldaxp</code>/<code>stlxp</code> (128-bit) that allow us to perform atomic loads and stores. These instructions have acquire/release semantics.</p>
+<p>We'll have to implement four operations: load, store, compare-and-swap (CAS) and read-modify-write (RMW). While loads and stores are straightforward, CAS or RMW operations are actually much more complicated. The ARMv8.0 baseline does not provide one single instruction to perform these operations. In ARMv8.1, ARM introduced the <a rel="external" href="https://learn.arm.com/learning-paths/servers-and-cloud-computing/lse/intro/">Large System Extensions (LSE)</a>, which add various very useful instructions for 64-bit atomic operations. This was later extended in ARMv9.3 with LSE128, which adds limited support for some 128-bit atomic operations.</p>
+<p>However, we cannot make use of these extensions because they are not part of the target baseline. Ideally, we would generate better code if the target features for LSE or LSE128 are enabled, but for implementing any kind of support for 128-bit atomics at all, we will need to use less optimal fallbacks.</p>
+<h2 id="atomics-in-wasm">Atomics in WASM</h2>
+<p>Cranelift is written first and foremost for <a rel="external" href="https://docs.wasmtime.dev/">wasmtime</a>, a WebAssembly runtime. This means that its model of atomics is heavily influenced by WebAssembly's needs. Most importantly, WebAssembly <a rel="external" href="https://github.com/WebAssembly/threads/blob/main/proposals/threads/Overview.md#atomic-memory-accesses">requires sequentially consistent memory ordering</a> for atomic memory accesses. This is relevant for us on ARM, because there atomic load instructions instead only have acquire semantics, and atomic stores have release semantics.</p>
+<p>All the atomic operations we are going to be implementing have to be implemented sequentially consistently.</p>
+<h2 id="learning-from-llvm">Learning from LLVM</h2>
+<p>Let's take a look at how LLVM handles this. Ideally, we'll make Cranelift emit the same instructions as LLVM. <a rel="external" href="https://rust.godbolt.org/">Compiler Explorer</a> is an incredibly useful tool to see what assembly LLVM outputs for a given snippet of, in this case, Rust code.</p>
+<p>All the following examples can be found in <a rel="external" href="https://rust.godbolt.org/z/MqrfbToqE">this Compiler Explorer snippet</a>. Note the use of <code>-Ctarget-feature=-outline-atomics</code>, which forces LLVM to inline the atomic operations.</p>
+<p>If we didn't set this flag, LLVM would instead emit calls to helper functions that detect whether LSE is available or not and conditionally make use of LSE if available, and otherwise use a fallback. But these calls hide the assembly that we're after.</p>
+<p>Let's look at <code>add_u128</code>:</p>
+<pre><code data-language="asm">add_u128:
+        mov     x8, x0
+.LBB0_1:
+        ldaxp   x0, x1, [x8]
+        adds    x9, x0, x2
+        adc     x10, x1, x3
+        stlxp   w11, x9, x10, [x8]
+        cbnz    w11, .LBB0_1
+        ret</code></pre>
+<p>This is actually a loop, and it is a common pattern for all the read-modify-write operations (in this case, the "modify" is adding a number to the value).</p>
+<p>The loop follows this pattern:</p>
+<ol>
+<li>Atomically load the value at the memory location and mark it as exclusively accessed (with <code>ldaxp</code>)</li>
+<li>Compute a new value based on the previous value and our operand (<code>adds</code>, <code>adc</code>)</li>
+<li>Atomically store the new value to the memory location with exclusive access (<code>stlxp</code>)</li>
+<li>If the store failed to update the value, go to 1. (<code>cbnz</code>)</li>
+</ol>
+<p>A load with <code>ldaxp</code> marks the address as accessed with <em>exclusive</em> access, and <code>stlxp</code> will only write back the value to memory if no other store to the address was performed in the meantime. If such a store occurred, the store would fail and the entire operation retried thanks to the loop. Overall, this implementation will ensure sequential consistency.</p>
+<p>Also worth checking out is how LLVM ensures sequentially consistent memory ordering for <code>load_u128</code>:</p>
+<pre><code data-language="asm">load_u128:
+        mov     x8, x0
+.LBB4_1:
+        ldaxp   x0, x1, [x8]
+        stlxp   w9, x0, x1, [x8]
+        cbnz    w9, .LBB4_1
+        ret</code></pre>
+<p>It simply attempts to store back the loaded value in a loop. Because it uses the <em>exclusive</em> load and store instructions, which use the exclusive monitor on ARM CPUs, we establish a single total modification order with the other sequentially consistent atomic operations.</p>
+<h2 id="cranelift">Cranelift</h2>
+<p>Cranelift lives inside the <a rel="external" href="https://github.com/bytecodealliance/wasmtime/">wasmtime</a> monorepository, and fortunately we'll mostly be working with a very small part of the wasmtime codebase, all of which except for some tests resides inside the <a rel="external" href="https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/codegen">cranelift/codegen/</a> directory.</p>
+<p>As an example, we'll be implementing the 128-bit atomic load; the other operations are quite similar and only require generating slightly more complex instruction sequences.</p>
+<h3 id="finding-a-starting-point">Finding a starting point</h3>
+<p>At first, I didn't really know where to start, so I figured the best approach would be to find the place where atomics are wired up in codegen by making it error. From the top-level <code>cranelift</code> directory, running <code>fd atomic</code> gave me a bunch of interesting results:</p>
+<pre><code data-language="plain">...
+filetests/filetests/isa/aarch64/atomic-cas.clif
+filetests/filetests/isa/aarch64/atomic-rmw-lse.clif
+filetests/filetests/isa/aarch64/atomic-rmw.clif
+filetests/filetests/isa/aarch64/atomic_load.clif
+filetests/filetests/isa/aarch64/atomic_store.clif
+...</code></pre>
+<p>These testcases look very promising.</p>
+<h3 id="adding-a-failing-test">Adding a failing test</h3>
+<p>The tests set a bunch of options at the beginning, for example:</p>
+<ul>
+<li><code>test compile precise-output</code> to specify that this is a codegen test, as opposed to a test that is intended to be run</li>
+<li><code>target aarch64</code> to enable a test for AArch64</li>
+<li><code>target aarch64 has_lse</code> to enable a test for AArch64 and use LSE instructions</li>
+</ul>
+<p>What follows are function definitions in CLIF, Cranelift's intermediate representation (IR). For example, <code>atomic_load.clif</code> contains the following function:</p>
+<pre><code data-language="llvm">function %atomic_load_i64(i64) -&gt; i64 {
+block0(v0: i64):
+  v1 = atomic_load.i64 v0
+  return v1
+}</code></pre>
+<p>This performs a 64-bit atomic load from the address in <code>v0</code> and returns the value read.</p>
+<p>The function definition is followed by a comment with the expected output: first the expected VCode<sup id="fr-1-1"><a href="https://trifectatech.org/blog/implementing-128-bit-atomics-in-cranelift/#fn-1">[1]</a></sup> and then the expected assembly. The test runner will check the actual output against this comment, and there is tooling to automatically generate or update the expected output.</p>
+<pre><code data-language="llvm">; VCode:
+; block0:
+;   ldar x0, [x0]
+;   ret
+;
+; Disassembled:
+; block0: ; offset 0x0
+;   ldar x0, [x0] ; trap: heap_oob
+;   ret</code></pre>
+<p>So what happens when we just try to use 128-bit atomics?</p>
+<pre><code data-language="llvm">function %atomic_load_i128(i64) -&gt; i128 {
+block0(v0: i64):
+  v1 = atomic_load.i128 v0
+  return v1
+}</code></pre>
+<p>Let's run the test:</p>
+<pre><code data-language="shellscript">$ cargo run -p cranelift-tools -- test filetests/filetests/isa/aarch64/atomic_load.clif
+[2026-10-26T15:48:45Z ERROR cranelift_filetests::concurrent] FAIL: compile
+FAIL filetests/filetests/isa/aarch64/atomic_load.clif: compile
+
+Caused by:
+    Unsupported feature: should be implemented in ISLE: inst = `v1 = atomic_load.i128 v0`, type = `Some(types::I128)`
+1 tests
+Error: 1 failure</code></pre>
+<p>The error is expected, but it even tells us what to do! Presumably, we need to teach Cranelift what to do when it encounters an <code>atomic_load</code> instruction with a type of <code>i128</code>.</p>
+<h3 id="isle-lowerings">ISLE lowerings</h3>
+<p>Let's try to look for the code that handles the <code>atomic_load</code> instruction:</p>
+<pre><code data-language="shellscript">$ rg atomic_load src/isa/aarch64/
+src/isa/aarch64/lower.isle
+1326:(rule 1 (lower (uextend (fits_in_64 out) x @ (and (value_type in) (atomic_load _ (little_or_native_endian flags) _))))
+1328:      (load_acquire in flags (sink_atomic_load mem_op)))
+2385:(rule (lower (atomic_load (valid_atomic_transaction ty) (little_or_native_endian flags) addr))
+
+...</code></pre>
+<p>That looks promising! Specifically, <code>lower.isle</code> around line 2385:</p>
+<pre><code data-language="clojure">;;;; Rules for `AtomicLoad` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+(rule (lower (atomic_load (valid_atomic_transaction ty) (little_or_native_endian flags) addr))
+      (load_acquire ty flags addr))</code></pre>
+<p>What we're looking at here is ISLE, which stands for "Instruction Selection Lowering Expressions". There's a great introduction to ISLE that can be found <a rel="external" href="https://github.com/bytecodealliance/wasmtime/blob/main/cranelift/isle/docs/language-reference.md">here</a>, but at the time, I didn't read it and we don't need to know a lot about it other than: it's a LISP-flavored DSL for term rewriting.</p>
+<p>Specifically, this ISLE expression tells Cranelift that <code>atomic_load</code> should be rewritten to <code>load_acquire</code>, provided that the type <code>ty</code> is a <code>valid_atomic_transaction</code>.</p>
+<p>But what does <code>load_acquire</code> then get rewritten to? The answer can be found in <code>inst.isle</code>:</p>
+<pre><code data-language="clojure">;; Helper for emitting `MInst.LoadAcquire` instructions.
+(decl load_acquire (Type MemFlagsData Reg) Reg)
+(rule (load_acquire ty flags addr)
+      (let ((dst WritableReg (temp_writable_reg $I64))
+            (_ Unit (emit (MInst.LoadAcquire ty dst addr flags))))
+        dst))</code></pre>
+<p>There's a lot going on here. <code>load_acquire</code> takes a type, some flags and a register with the address, and returns the value in a register. It allocates a new writable register for storing the result and then emits the <code>LoadAcquire</code> instruction to load the value into this register and then finally returns the register.</p>
+<p>The <code>LoadAcquire</code> instruction definition can be found a bit earlier in the same file:</p>
+<pre><code data-language="clojure">;; Read `access_ty` bits from address `rt`, either 8, 16, 32 or 64-bits, and put
+;; it in `rn`, optionally zero-extending to fill a word or double word result.
+;; This instruction is sequentially consistent.
+(LoadAcquire
+  (access_ty Type) ;; I8, I16, I32 or I64
+  (rt WritableReg)
+  (rn Reg)
+  (flags MemFlagsData))</code></pre>
+<p>From the definition of <code>LoadAcquire</code>, it's obvious that it is not a suitable instruction to use for a 128-bit atomic load. For a 64-bit atomic load, one destination register (<code>rt</code>) is sufficient, but if we want to perform a 128-bit atomic load and store the result in GPRs, we will need two destination registers.</p>
+<h3 id="wiring-it-up">Wiring it up</h3>
+<p>Therefore, we will need to add a new instruction, <code>LoadAcquire128</code>. It'll look as follows:</p>
+<pre><code data-language="clojure">;; Read 128 bits from address `rn` and put the lower and upper halves in `rt1` and `rt2`
+;; respectively.
+;; This instruction is sequentially consistent.
+(LoadAcquire128
+  (rt1 WritableReg)
+  (rt2 WritableReg)
+  (rn Reg)
+  (scratch WritableReg)
+  (flags MemFlagsData))</code></pre>
+<p>Why do we need <code>scratch</code> here? Remember: our implementation of the atomic load must be sequentially consistent. We will use an exclusive load-store loop to guarantee this ordering. <code>scratch</code> is a register we will use to hold the success status of the store operation, its value before and after the instruction has no meaning.</p>
+<p>We'll also need a helper for emitting the instruction in CLIF:</p>
+<pre><code data-language="clojure">;; Helper for emitting `MInst.LoadAcquire128` instructions.
+(decl load_acquire_128 (MemFlagsData Reg) ValueRegs)
+(rule (load_acquire_128 flags addr)
+      (let ((dst_lo WritableReg (temp_writable_reg $I64))
+            (dst_hi WritableReg (temp_writable_reg $I64))
+            (scratch WritableReg (temp_writable_reg $I64))
+            (_ Unit (emit (MInst.LoadAcquire128 dst_lo dst_hi addr scratch flags))))
+        (value_regs dst_lo dst_hi)))</code></pre>
+<p>Nothing particularly exciting, we allocate the necessary registers and return the resulting loaded value in a pair of GPRs.</p>
+<p>Now, we want to make sure that an <code>atomic_load.i128</code> gets lowered to <code>load_acquire_128</code> rather than <code>load_acquire</code>. We can do so by adding a more specific lowering rule:</p>
+<pre><code data-language="clojure">;; Lower 128-bit `atomic_load` through a special case
+(rule 1 (lower (atomic_load $I128 (little_or_native_endian flags) addr))
+      (load_acquire_128 flags addr))</code></pre>
+<p><code>rule 1</code> sets the precedence for this rule higher than the one for the smaller atomic loads, which used just <code>rule</code> and therefore defaults to precedence <code>0</code>.</p>
+<p>Attempting to compile Cranelift right after adding this new instruction will fail. We need to teach Cranelift a few things about our instruction before this will compile.</p>
+<p>In <code>src/isa/aarch64/inst/mod.rs</code>, there's two matches on the <code>Inst</code> enum (which gets auto-generated from the ISLE definitions) that need branches for the new instruction. One of them, <code>print_with_state</code>, is for pretty-printing it, but the other case needs a bit more careful treatment.</p>
+<h4 id="regalloc">regalloc</h4>
+<p>The register allocator needs to know how the registers are being used by our new Cranelift instruction. The value in <code>rn</code> is the address to perform the atomic load from; we will not write to it, so we're going to tell the register allocator that the register is an input that's being used but not written to. <code>rt1</code> and <code>rt2</code> are the two registers we'll write the value to, so we will tell regalloc that they're getting redefined. Similarly, we don't care about the value of <code>scratch</code> at the beginning of the instruction, but we'll be writing to it.</p>
+<pre><code data-language="rust">// fn aarch64_get_operands
+Inst::LoadAcquire128 {
+    rt1,
+    rt2,
+    rn,
+    scratch,
+    ..
+} =&gt; {
+    collector.reg_use(rn);
+    collector.reg_def(rt1);
+    collector.reg_def(rt2);
+    collector.reg_def(scratch);
+}</code></pre>
+<p>A neat thing here is that, in Cranelift, <code>Writable&lt;Reg&gt;</code> and <code>Reg</code> are separate types, and you can only call <code>reg_def</code> with a <code>Writable&lt;Reg&gt;</code>. In case you want to convert from <code>Writable&lt;Reg&gt;</code> to <code>Reg</code>, you can use <code>Writable::&lt;Reg&gt;::to_reg()</code>. This prevents some footguns like marking a read-only register as <code>reg_def</code>.</p>
+<h4 id="emitting-instructions">Emitting instructions</h4>
+<p>With the necessary term rewriting in place and our instruction wired up to regalloc, we can finally start emitting machine instructions.</p>
+<p>Remember, what we want to emit is the following assembly:</p>
+<pre><code data-language="asm">again:
+  ldaxp rt1, rt2, [rn]
+  stxp scratch, rt1, rt2, [rn]
+  cbnz scratch, again</code></pre>
+<p>The lowering of Cranelift instructions like <code>LoadAcquire128</code> is done in the <code>emit</code> method in <code>src/isa/aarch64/inst/emit.rs</code>.</p>
+<p>However, before we can actually start emitting the instruction sequence we saw in Godbolt earlier, we need to implement encodings for <code>ldaxp</code> and <code>stxp</code>. These instructions so far haven't been used in Cranelift, so we'll need to teach Cranelift how to encode them.</p>
+<h4 id="implementing-new-encodings">Implementing new encodings</h4>
+<p>Fortunately, the manual has a helpful visualization of the encoding for <code>ldaxp</code> (C6.2.196):</p>
+<p><img src="https://trifectatech.org/blog/ldaxp.png" alt="ldaxp encoding"></p>
+<p><code>sz</code> can be <code>0</code> or <code>1</code> for 32-bit or 64-bit parameters respectively. While we're only going to be using it for 64-bit parameters, I opted to support both in <code>enc_ldaxp</code> to make it easier to check that the implementation matches the manual.</p>
+<p>Therefore, we can implement <code>enc_ldaxp</code> as follows:</p>
+<pre><code data-language="rust">fn enc_ldaxp(ty: Type, rt: Writable&lt;Reg&gt;, rt2: Writable&lt;Reg&gt;, rn: Reg) -&gt; u32 {
+    let sz = match ty {
+        I64 =&gt; 0b1,
+        I32 =&gt; 0b0,
+        _ =&gt; unreachable!(),
+    };
+    0b10_0010000_1_1_11111_1_00000_00000_00000
+        | (sz &lt;&lt; 30)
+        | (machreg_to_gpr(rt2.to_reg()) &lt;&lt; 10)
+        | (machreg_to_gpr(rn) &lt;&lt; 5)
+        | machreg_to_gpr(rt.to_reg())
+}</code></pre>
+<p>A <code>Reg</code> is <em>any</em> register — it could, for example, be a virtual register or a fixed physical register. At this stage, it has been assigned a physical (general purpose) register and we can get the encoding of the physical register through <code>machreg_to_gpr</code>.</p>
+<p><code>enc_stxp</code> is quite similar with only two bits flipped and the <code>Rs</code> bits used to encode the register for the status result (in our case, <code>scratch</code>).</p>
+<h4 id="lowering-cranelift-instructions-to-machine-instructions">Lowering Cranelift instructions to machine instructions</h4>
+<p>We can now finally start emitting the machine instructions by adding a new match arm in the <code>emit</code> function:</p>
+<pre><code data-language="rust">&amp;Inst::LoadAcquire128 {
+    rt1,
+    rt2,
+    rn,
+    scratch,
+    flags,
+} =&gt; {</code></pre>
+<p>We're going to emit a loop, so we need a label at the start that we can jump back to if the exclusive store failed. We'll call this label <code>again</code> and bind it to the current offset:</p>
+<pre><code data-language="rust">let again_label = sink.get_label();
+
+// again:
+sink.bind_label(again_label, &amp;mut state.ctrl_plane);</code></pre>
+<p>We then emit <code>ldaxp</code>:</p>
+<pre><code data-language="rust">if let Some(trap_code) = flags.trap_code() {
+    sink.add_trap(trap_code);
+}
+
+// ldaxp rt1, rt2, [rn]
+sink.put4(enc_ldaxp(I64, rt1, rt2, rn));</code></pre>
+<p>Since <code>ldaxp</code> performs a memory access, which may trap, we also add a trap record at the current offset.</p>
+<p><code>stxp</code> may also trap and is otherwise similar to emit:</p>
+<pre><code data-language="rust">if let Some(trap_code) = flags.trap_code() {
+    sink.add_trap(trap_code);
+}
+
+// stxp scratch, rt1, rt2, [rn]
+sink.put4(enc_stxp(I64, scratch, rt1.to_reg(), rt2.to_reg(), rn));</code></pre>
+<p>Note that <code>stxp</code> takes <code>rt1</code> and <code>rt2</code> as <code>Reg</code> rather than <code>Writable&lt;Reg&gt;</code>, so we need to convert between the two.</p>
+<p>And finally, we want to branch to <code>again</code> if <code>scratch</code> is not zero, so we add a conditional branch to the offset of the <code>again</code> label:</p>
+<pre><code data-language="rust">// cbnz scratch, again.
+let br_again_offset = sink.cur_offset();
+sink.put4(enc_conditional_br(
+    BranchTarget::Label(again_label),
+    CondBrKind::NotZero(scratch.to_reg(), OperandSize::Size64),
+));
+sink.use_label_at_offset(br_again_offset, again_label, LabelUse::Branch19);</code></pre>
+<p>The meaning of <code>LabelUse::Branch19</code> here might not be obvious. It tells Cranelift what the branch instruction format is (which then determines where in the instruction the offset should be written to). In the Architecture Reference Manual, we can see that <code>cbnz</code> (C6.2.77) encodes the offset as the <code>imm19</code> parameter in bits 5 to 23, which corresponds to <code>LabelUse::Branch19</code> here.</p>
+<h3 id="verification">Verification</h3>
+<p>Now that the instruction is wired up everywhere in the codegen backend, we can re-run the test from earlier:</p>
+<pre><code data-language="shellscript">$ cargo run -p cranelift-tools -- test filetests/filetests/isa/aarch64/atomic_load.clif
+[2026-10-28T10:31:27Z ERROR cranelift_filetests::concurrent] FAIL: compile
+FAIL filetests/filetests/isa/aarch64/atomic_load.clif: compile
+
+Caused by:
+    compilation of function on line 4 does not match
+    the text expectation
+
+    --- expected
+    +++ actual
+    @@ -0,0 +1,13 @@
+    +VCode:
+    +block0:
+    +  mov x5, x0
+    +  load_acquire_128 x0, x1, [x5], scratch=x4
+    +  ret
+    +
+    +Disassembled:
+    +block0: ; offset 0x0
+    +  mov x5, x0
+    +  ldaxp x0, x1, [x5] ; trap: heap_oob
+    +  stxp w4, x0, x1, [x5] ; trap: heap_oob
+    +  cbnz x4, #4
+    +  ret
+
+
+    This test assertion can be automatically updated by setting the
+    CRANELIFT_TEST_BLESS=1 environment variable when running this test.
+
+1 tests
+Error: 1 failure</code></pre>
+<p>It lowers the <code>atomic_load.i128</code> to the <code>LoadAcquire128</code> instruction and emits a sequence of machine instructions that looks correct. However, the test fails because we didn't actually add this as the expected compilation output. Let's bless it:</p>
+<pre><code data-language="shellscript">$ CRANELIFT_TEST_BLESS=1 cargo run -p cranelift-tools -- test filetests/filetests/isa/aarch64/atomic_load.clif
+1 tests</code></pre>
+<p>🥳 The only thing missing now is to actually verify whether this generated code does the right thing. Fortunately, Cranelift also has runtests, which compile the IR with a JIT and execute it.</p>
+<p>The runtest for 128-bit atomics is <code>filetests/filetests/runtests/atomic-128.clif</code>, which tests whether load, store, CAS and RMW all exhibit correct semantics. However, only one access is performed, so we cannot verify whether we have implemented the atomic semantics correctly. It would only catch egregious logic errors, like loading a wrong value.</p>
+<pre><code data-language="llvm">function %atomic_load(i128) -&gt; i128 {
+    ss0 = explicit_slot 16, align=16
+
+block0(v0: i128):
+    v3 = stack_addr.i64 ss0
+    store.i128 notrap v0, v3
+    v1 = stack_addr.i64 ss0
+    v2 = atomic_load.i128 v1
+    return v2
+}
+; run: %atomic_load(0) == 0
+; run: %atomic_load(-1) == -1
+; run: %atomic_load(0x00000000_00000000_FFFFFFFF_FFFFFFFF) == 0x00000000_00000000_FFFFFFFF_FFFFFFFF
+; run: %atomic_load(0xFFFFFFFF_FFFFFFFF_00000000_00000000) == 0xFFFFFFFF_FFFFFFFF_00000000_00000000
+; run: %atomic_load(0xFEDCBA98_76543210_F7E6D5C4_B3A29180) == 0xFEDCBA98_76543210_F7E6D5C4_B3A29180
+; run: %atomic_load(0xA00A00A0_0A00A00A_00A00A00_A00A00A0) == 0xA00A00A0_0A00A00A_00A00A00_A00A00A0
+; run: %atomic_load(0xC0FFEEEE_ABCDEF01_DECAFFFF_12345678) == 0xC0FFEEEE_ABCDEF01_DECAFFFF_12345678</code></pre>
+<p>How the runtest for the atomic load works is that it stores a value to memory non-atomically and then performs the atomic load from the location, asserting that it is the same value that was stored.</p>
+<p>Since we don't implement atomic store, CAS or RMW at this point, we can temporarily remove those from the test and run it in QEMU after adding <code>target aarch64</code> at the top:</p>
+<pre><code data-language="shellscript">$ cargo run --target aarch64-unknown-linux-gnu -p cranelift-tools -- test filetests/filetests/runtests/atomic-128.clif
+1 tests</code></pre>
+<p>As expected, it passes. The runtest is not very spectacular for load and store, but we will see how it can be particularly useful for troubleshooting logic errors.</p>
+<h3 id="debugging">Debugging</h3>
+<p>Unfortunately, there are times where not everything goes right the first time. <a rel="external" href="https://github.com/alexcrichton/">Alex</a> found that the following snippet would crash:</p>
+<pre><code data-language="llvm">test run
+set enable_multi_ret_implicit_sret
+target aarch64
+
+function %atomic_load_crashes_callee(i64) -&gt; i128 {
+block0(v0: i64):
+    v1 = atomic_load.i128 v0
+    return v1
+}
+
+function %atomic_load_crashes(i128) -&gt; i128 {
+    ss0 = explicit_slot 16, align=16
+    fn0 = %atomic_load_crashes_callee(i64) -&gt; i128
+
+block0(v0: i128):
+    v1 = stack_addr.i64 ss0
+    store.i128 notrap v0, v1
+    v2 = call fn0(v1)
+    return v2
+}
+; run: %atomic_load_crashes(0) == 0
+; run: %atomic_load_crashes(0x1234) == 0x1234
+; run: %atomic_load_crashes(0xC0FFEEEE_ABCDEF01_DECAFFFF_12345678) == 0xC0FFEEEE_ABCDEF01_DECAFFFF_12345678</code></pre>
+<p>Running this test results in a crash with <code>SIGSEGV</code>. In order to understand what's going on here, it'd be great if I could just attach a debugger and see which instructions get executed. That sounds easier than it is, but fortunately, <a rel="external" href="https://github.com/bjorn3">bjorn3</a> was able to help me do just that.</p>
+<p>Setting <code>PERF_BUILDID_DIR</code> causes Cranelift's JIT to emit a map file <code>/tmp/perf-$PID.map</code> which contains a list of functions, their addresses in memory and their sizes.</p>
+<pre><code data-language="shellscript">$ PERF_BUILDID_DIR=1 gdb -q --args ../../target/debug/clif-util test ../filetests/filetests/runtests/load_crash.clif
+Reading symbols from ../../target/debug/clif-util...
+warning: Missing auto-load script at offset 0 in section .debug_gdb_scripts
+of file /home/aelin/wasmtime/target/debug/clif-util.
+Use `info auto-load python-scripts [REGEXP]' to list them.</code></pre>
+<p>Let's run the program:</p>
+<pre><code data-language="plain">(gdb) r
+Starting program: /home/aelin/wasmtime/target/debug/clif-util test ../filetests/filetests/runtests/load_crash.clif
+[New LWP 11025]
+[New LWP 11026]
+[New LWP 11027]
+[New LWP 11028]
+[New LWP 11029]
+[New LWP 11030]
+[New LWP 11031]
+[New LWP 11032]
+[New LWP 11033]
+[New LWP 11034]
+[New LWP 11035]
+[New LWP 11036]
+[New LWP 11037]
+[LWP 11036 exited]
+[LWP 11029 exited]
+[LWP 11028 exited]
+[LWP 11027 exited]
+[LWP 11031 exited]
+[LWP 11030 exited]
+[LWP 11033 exited]
+[LWP 11032 exited]
+[LWP 11034 exited]
+[LWP 11037 exited]
+[LWP 11035 exited]
+
+Thread 3 "worker #0" received signal SIGSEGV, Segmentation fault.
+[Switching to LWP 11026]
+0x0000fffff75cf004 in ?? ()</code></pre>
+<p>At this point, the map file has been created. Let's take a look:</p>
+<pre><code data-language="plain">(gdb) !cat /tmp/perf-11019.map
+fffff75cf000 10 %atomic_load_crashes_callee
+fffff75cf010 30 u0:2
+fffff75cf040 38 %atomic_load_crashes
+fffff75cf078 34 u0:3</code></pre>
+<p>Judging by our program counter, we're crashing inside of <code>%atomic_load_crashes_callee</code>. Now, with the help of the output from the script, we can inspect which instructions Cranelift has generated for this method:</p>
+<pre><code data-language="plain">(gdb) disas 0xfffff75cf000, 0xfffff75cf000+0x10
+Dump of assembler code from 0xfffff75cf000 to 0xfffff75cf010:
+   0x0000fffff75cf000:	ldaxp	x0, x1, [x0]
+=&gt; 0x0000fffff75cf004:	stxp	w4, x0, x1, [x0]
+   0x0000fffff75cf008:	cbnz	x4, 0xfffff75cf000
+   0x0000fffff75cf00c:	ret
+End of assembler dump.</code></pre>
+<p>We're crashing on the <code>stxp</code>. That is because <code>ldaxp</code> uses <code>x0</code> both as the address to load from, but also immediately reuses the register as one of the two destination GPRs to load the value into, which means it no longer contains a valid address for <code>stxp</code>.</p>
+<p>Remember what we told regalloc about the instruction:</p>
+<pre><code data-language="rust">collector.reg_use(rn);
+collector.reg_def(rt1);
+collector.reg_def(rt2);
+collector.reg_def(scratch);</code></pre>
+<p>This is actually not entirely correct. The way the register allocator in Cranelift works is that it assumes a <code>reg_def</code> is not followed by any uses, i.e. it happens at the very end of the instruction. Therefore, with the current constraints, it would be able to reuse the register assigned to <code>rn</code> for any of <code>rt1</code>, <code>rt2</code> or <code>scratch</code>.</p>
+<p>The solution here is to mark them as <code>reg_early_def</code> instead, which means that the register may be written to before all uses are read. That way it won't overwrite the use of <code>rn</code>. With this change (which Alex made in <a rel="external" href="https://github.com/bytecodealliance/wasmtime/commit/5afd63588b1f5520391c6a37fc38dfd3ccd607c2">this commit</a>, thanks!), this will not overwrite the address register anymore and the test case will pass.</p>
+<h3 id="upstreaming">Upstreaming</h3>
+<p>Once I was done with the implementation of all the operations, I opened a <a rel="external" href="https://github.com/bytecodealliance/wasmtime/pull/14475">pull request</a> to Cranelift with the changes. Timing-wise, this lined up conveniently with the <a rel="external" href="https://github.com/bytecodealliance/meetings/tree/main/cranelift">Cranelift weekly meeting</a>, which I was able to attend thanks to <a rel="external" href="https://github.com/bjorn3">bjorn3</a>, who came up with the idea and shared the meeting link with me shortly before.</p>
+<p>This turned out to be immensely helpful, because review capacity in wasmtime was very scarce due to a plethora of security issues reported at the time. Fortunately, in the meeting, <a rel="external" href="https://github.com/theotherjimmy">Jimmy</a> volunteered to review my PR and it was merged shortly afterwards.</p>
+<h3 id="there-s-more-to-do">There's more to do</h3>
+<p>Quite early while working on this, I realized that AArch64 was not the only backend that was missing a 128-bit atomic implementation; RISC-V and s390x also lacked one. Fortunately, none of the rustc targets for RISC-V set <code>max_atomic_width</code> to 128, so the standard library does not expose 128-bit atomic types on these targets.</p>
+<p><a rel="external" href="https://github.com/rust-lang/rust/blob/41089d07a0a2afc16adfe28a760d94d73d7298a4/compiler/rustc_target/src/spec/targets/s390x_unknown_linux_gnu.rs#L10">The s390x targets however do</a>, so I also implemented the necessary changes for the s390x backend (<a rel="external" href="https://github.com/bytecodealliance/wasmtime/pull/14770">1</a>, <a rel="external" href="https://github.com/bytecodealliance/wasmtime/pull/14771">2</a>, <a rel="external" href="https://github.com/bytecodealliance/wasmtime/pull/14809">3</a>). For various reasons,<sup id="fr-2-1"><a href="https://trifectatech.org/blog/implementing-128-bit-atomics-in-cranelift/#fn-2">[2]</a></sup> this turned out to be more complicated than I had anticipated, but in the end and after another very helpful Cranelift weekly meeting, we managed to find a solution that works.</p>
+<h3 id="the-result">The result</h3>
+<p>128-bit atomic support for AArch64 and s390x shipped in <a rel="external" href="https://github.com/bytecodealliance/wasmtime/releases/tag/v51.0.0">Cranelift 0.138</a>, and rustc_codegen_cranelift is <a rel="external" href="https://github.com/rust-lang/rustc_codegen_cranelift/pull/1725">now</a> finally able to compile the standard library without patches.</p>
+<p>I'd like to thank the bytecodealliance folks for being so welcoming to new contributors — I was able to spontaneously hop in a meeting with a bunch of people, ask various questions, get valuable feedback and found a very kind reviewer for my changes. And all of this even though they were flooded with work. Cranelift is an excellent project to hack on and get started with!</p>
+<hr>
+<section>
+<ol>
+<li id="fn-1">
+<p>VCode is a control-flow graph of lowered Cranelift instructions, which are quite similar to machine instructions and usually map 1:1 to them, but not always. A notable exception would be the <code>LoadAcquire128</code> instruction that we add later, which maps to multiple instructions on machine level. <a href="https://trifectatech.org/blog/implementing-128-bit-atomics-in-cranelift/#fr-1-1">↩</a></p>
+</li>
+<li id="fn-2">
+<p>For those curious: Contrary to the other targets, the s390x ABI passes 128-bit integers indirectly. When such a parameter is used, Cranelift automatically emits a load. Due to Cranelift's API, this load can only be performed into a vector register. We opted to keep 128-bit integers entirely in vector registers to simplify things and make it more performant. More details can be found <a rel="external" href="https://github.com/bytecodealliance/wasmtime/pull/14770#issue-5865550225">here</a>. <a href="https://trifectatech.org/blog/implementing-128-bit-atomics-in-cranelift/#fr-2-1">↩</a></p>
+</li>
+</ol>
+</section>
+
+                <hr>
+            </div></div>
