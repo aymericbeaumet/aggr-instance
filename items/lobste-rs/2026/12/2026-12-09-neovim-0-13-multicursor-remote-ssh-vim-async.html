@@ -1,0 +1,257 @@
+<div id="readability-page-1" class="page"><div>
+            <p><img src="https://neovim.io/images/2026/excalibur-sheath.jpeg" title="Queen Morgana Loses Excalibur His Sheath — Howard Pyle"></p><p>Announcing Nvim 0.13, our most featureful, reliable, nimble, and comfortable release ever.</p>
+<p>The monumental <a href="https://www.youtube.com/watch?v=h1sCwi0pNyM">0.12 release</a>
+introduced <code>vim.pack</code>, <code>:restart</code>, and <code>:connect</code>. But 0.13 has 2x more of
+<a href="https://neovim.io/doc/user/news-0.13/">everything</a>, in half the (calendar)
+time.</p>
+<h2 id="exoplexus">Exoplexus</h2>
+<p>Neovim endeavors to be a maximally flexible and useful item: the <a href="https://en.wikipedia.org/wiki/The_Hitchhiker%27s_Guide_to_the_Galaxy">HHGTG</a>
+towel, the office “productivity tooling”, the Usenet “hacker’s spellbook”. What
+you now call an “AI harness” or “worktree multiplexer” is an updated form of the
+HCI prototypes gestured at by the Smalltalk IDE, and Unix-as-IDE. An
+“Exoplexus”, an external nervous system. So you can do stuff with your computer.</p>
+<p><img src="https://neovim.io/images/2026/shh.jpg" alt="shh"></p><p>Yes, “like Emacs”, if that implies a holistic, <em>reflective</em> system with a small
+number of concepts that work well together. Yet also <em>unlike</em> Emacs, in that
+Nvim aspires to be “multiplayer”: heterogeneous UIs, many running instances,
+connecting, sharing state, shelling out.</p>
+<p>Neovim 0.13 exudes this <em>connective</em> and <em>reflective</em> duality.</p>
+<h2 id="connective">Connective</h2>
+<p>Nvim’s client-server architecture is powerful and central; even the <a href="https://x.com/Neovim/status/1609952832526090240">builtin
+TUI</a> is just a UI client.
+But for users, capabilities don’t really “exist” if they aren’t ergonomic.</p>
+<h2 id="connect">:connect</h2>
+<p><img src="https://neovim.io/images/2026/connect.png" alt=":connect menu"></p><p>Now <code>:connect</code> makes it super easy to connect to any Nvim. It discovers
+Nvim instances and <a href="https://neovim.io/doc/user/gui/#remote-ssh">remote-ssh</a> hosts
+automatically. It works with <a href="https://neovim.io/doc/user/gui/#%3Arestart">:restart</a>.
+<code>:detach!</code> tells Nvim to continue running if the UI closes unexpectedly (“tmux
+mode”). Just run <code>:connect</code> to reattach.</p>
+<p>And the building blocks are available for plugins: <code>serverlist{info=true}</code>,
+<code>v:startreason</code>, <code>v:useractive</code>, etc. Try <code>:FzfLua serverlist</code> if you use
+<a href="https://github.com/ibhagwan/fzf-lua">fzf-lua</a>.</p>
+<p>
+			
+		</p>
+
+
+<p><a href="https://neovim.io/doc/user/lua-async/#vim.async">vim.async</a> provides
+coroutine-based, Lua-idiomatic <a href="https://github.com/neovim/neovim/issues/19624">structured concurrency</a>.
+Scripts can use it to chain callbacks, wait for multiple processes, handle
+errors and cancellations. And it works with stdlib features such as
+<code>vim.system()</code> and <code>vim.net.request()</code>.</p>
+<p>Unlike JS async/await, functions aren’t “flavored”: any function can await
+within a task context. Cancellation is built-in, there is no AbortController.
+<code>Task:wait()</code> blocks, and users can interrupt it by <code>CTRL-C</code>.</p>
+<p>Try it: paste this code into a buffer and run <code>:%lua</code> …</p>
+<div><pre><code data-language="lua">--- Simulates a slow download.
+local function fetch(name, ms, fail)
+  vim.async.sleep(ms)
+  if fail then
+    error(('%s: connection refused'):format(name), 0)
+  end
+  return ('%s: done in %dms'):format(name, ms)
+end
+
+local main = vim.async.run(function()
+  for _, job in ipairs({ { 'a.txt', 500 }, { 'b.txt', 1000, true }, { 'big.zip', 60000 } }) do
+    -- Multiple concurrent downloads. pawait() handles failure.
+    vim.async.run(function()
+      local ok, result = vim.async.pawait(vim.async.run(fetch, unpack(job)))
+      vim.print(('%s %s'):format(ok and 'ok  ' or 'FAIL', result))
+    end)
+  end
+  -- `main` finishes when all of its children finish.
+end)
+
+vim.print('downloading... (CTRL-C to cancel)')
+local ok, err = main:pwait()
+if not ok then
+  -- CTRL-C closes `main` and its children.
+  main:close()
+  main:pwait() -- Wait for cleanup.
+  vim.print(('cancelled: %s'):format(err))
+end
+</code></pre></div><h2 id="reflective">Reflective</h2>
+<p>All user actions emit <a href="https://neovim.io/doc/user/repeat/#excalibur">CmdAtom</a>
+events. This is a deep upgrade to the input subsystem, <a href="https://x.com/justinmk/status/2091269068489707825">unique to Nvim</a>.
+It allows you to <a href="https://neovim.io/doc/user/repeat/#motion-repeat"><em>repeat anything</em></a>.
+And it provides the basis for <a href="#multicursor">multicursors</a>.</p>
+
+<h2 id="multicursor">Multicursor</h2>
+<p><img src="https://neovim.io/images/2026/multicursor-more-cursors-meme.png" alt="multicursors meme"></p><p>Think of <a href="https://neovim.io/doc/user/repeat/#multicursor">multicursor</a> as “super
+marks” or “semantic macros”. Define a set of marks (cursors), then your actions
+cascade to those positions as <code>CmdAtom</code> steps (structured, unlike a macro’s
+stream-of-bytes).</p>
+<p>To try it, just hit <code>Q</code> (or ctrl-click) to place cursors. Then do something in
+normal, visual, or insert mode. Use <a href="https://neovim.io/doc/user/repeat/#zq">zq</a>
+to place lots of cursors. When you’re done, hit <code>CTRL-L</code>. Navigate cursors with
+<code>]C</code>, restore them with <code>gQ</code>.</p>
+<p>And the <a href="https://neovim.io/doc/user/repeat/#mcursor-api">API</a> is simple: just
+add or remove extmarks in the <code>nvim.multicursor</code> namespace. There is deep
+flexibility, and users have posted <a href="https://github.com/neovim/neovim/discussions/categories/show-and-tell?discussions_q=category%3A%22Show+and+tell%22+label%3Amulticursor">their own multicursor extensions</a>.
+For example, mappings can add/remove cursors <em>during multicursor</em>.</p>
+
+<h2 id="editor">Editor</h2>
+<p>To make Nvim feel more consistent and alive, we build on common concepts, and
+drop special cases, so features feel interconnected and rewarding.</p>
+<h2 id="cmdwin">cmdwin</h2>
+<p><a href="https://neovim.io/doc/user/cmdline/#cmdwin">cmdwin</a> is an old source of pain in
+the Vim codebase, because it tries to support “nesting” of the editor itself.
+Besides the fragility of scattered special cases, this limited the cmdwin
+behavior. For example if you open the cmdwin (<code>q:</code>) then try to go to another
+window, you’ll see error <code>E11</code>. And that affects plugins, which <em>also</em> need
+special handling for cmdwin.</p>
+<p>But there’s actually no real reason for any of that. So Nvim 0.13 redesigns
+cmdwin, and drops the limitations: it’s just a buffer in a window. And because
+it’s implemented in Lua, it is easy to expose as a potential building block for
+plugins. It didn’t take long to notice that
+<a href="https://neovim.io/doc/user/intro/#Ex-mode">Ex-mode</a> could be
+<a href="https://github.com/neovim/neovim/pull/40991">implemented</a> with cmdwin, which
+then makes Ex-mode itself more flexible and useful…</p>
+<h2 id="vimuiselect">vim.ui.select()</h2>
+<p>All builtin “picker” menus (<code>:browse</code>, <code>:recover</code>, <code>:tselect</code>, <code>z=</code>) delegate to
+<code>vim.ui.select()</code>. So if you have a picker UI like fzf-lua, that third-party UI
+will be activated by those builtin commands.</p>
+<h2 id="dirlua">dir.lua</h2>
+<p><img src="https://neovim.io/images/2026/dir-icons-statuscolumn.jpg" alt="dir.lua extension"></p><p>netrw was replaced by a <a href="https://github.com/neovim/neovim/pull/39723">very small 🤏 script</a>,
+which we have lovingly named “dir.lua”. To see it in action:</p>
+<pre><code>nvim .
+:edit path/to/dir/
+</code></pre>
+<p>Users are already <a href="https://www.reddit.com/r/neovim/comments/1ugzc40/icons_for_new_dir_plugin/">extending it</a>,
+and <a href="https://neovim.io/doc/user/plugins/#dir-decorate">:help dir-decorate</a> shows
+a snippet you can paste into your config. The builtin
+<a href="https://neovim.io/doc/user/zip/#zip">zip</a> archive browser is itself a dir.lua
+extension. This kind of flexibility was not possible with netrw!</p>
+<h2 id="current-directory-cwd">Current directory (CWD)</h2>
+<p>Towards a workspace/project concept: <a href="https://neovim.io/doc/user/editing/#%3Abcd">:bcd</a>
+sets a <a href="https://github.com/neovim/neovim/pull/33320">buffer-local directory</a>.
+Similar to <code>:lcd</code> (window-local) and <code>:tcd</code> (tab-local), except <a href="https://github.com/neovim/neovim/issues/41210">not
+“sticky”</a>. Useful for LspAttach
+and <a href="https://neovim.io/doc/user/terminal/#terminal-osc7">:terminal OSC 7</a>. Also
+used automatically by the new <a href="#dirlua">dir.lua</a> builtin.</p>
+<pre><code>:bcd some/dir/
+</code></pre>
+<p>The bang variants (<code>:lcd!</code>, <code>:tcd!</code>, …) unset their scope-local CWD, which is
+relevant if you want to have a more “multi-project” workflow instead of “one
+Nvim per project”.</p>
+<h2 id="options">Options</h2>
+<p><code>vim.o</code> accepts table-style values for assignment.</p>
+<p>Lua functions <a href="https://github.com/neovim/neovim/pull/41065">can be directly assigned</a>
+to “func” and “expr” options.</p>
+<div><pre><code data-language="lua">vim.o.indentexpr = function()
+  return 8
+end
+
+vim.o.omnifunc = function(f)
+  return f == 1 and -1 or { 'word1', 'word2', 'word3' }
+end
+</code></pre></div><h2 id="buffers">Buffers</h2>
+<p><code>'autoread'</code> uses file-watchers to detect external changes immediately, instead
+of only on <code>FocusGained</code> and <code>:checktime</code>.</p>
+
+<p>If <code>:write</code> or <code>:edit</code> is slow it emits <code>msg_show.progress</code> events.</p>
+<p>The introduction of <a href="https://neovim.io/doc/user/lua/#vim.fs.slug()">vim.fs.slug()</a>
+unblocks improved storage of undofiles, swapfiles, and later, terminal
+scrollback (for “restart”/sessions).</p>
+<h2 id="cancel-anything">Cancel anything</h2>
+<p>CTRL-C handling is faster and more reliable in more situations
+(<a href="https://github.com/neovim/neovim/blob/4fe31d8fbb06f3c085ede7cab8d0490978f35d2a/runtime/doc/news.txt#L370-L376">1</a>,
+<a href="https://github.com/neovim/neovim/blob/4fe31d8fbb06f3c085ede7cab8d0490978f35d2a/runtime/doc/news.txt#L393-L394">2</a>,
+<a href="https://github.com/neovim/neovim/blob/4fe31d8fbb06f3c085ede7cab8d0490978f35d2a/runtime/doc/news.txt#L563-L564">3</a>,
+<a href="https://github.com/neovim/neovim/blob/4fe31d8fbb06f3c085ede7cab8d0490978f35d2a/runtime/doc/news.txt#L445-L446">4</a>).
+In general, we want users to be able to “cancel anything”, instead of
+configuring “timeout” fields for various features.</p>
+<h2 id="api">API</h2>
+<ul>
+<li>The RPC <a href="https://neovim.io/doc/user/api/#api-contract">api-contract</a> now
+supports optional parameters, which greatly reduces the cost of API evolution.</li>
+<li>More APIs accept binary strings instead of (only) array-of-lines for multiline
+text.</li>
+<li><a href="https://neovim.io/doc/user/lua/#vim.uri">vim.uri</a> is a complete URI/URL
+parsing and representation layer, which prepares the stdlib to accept URIs
+instead of ambiguous filepath strings. This also complements our work to
+improve <a href="https://github.com/neovim/neovim/issues/39382">filepath handling</a> on
+Windows.</li>
+<li>We did significant work to clean up API naming (in a backwards-compatible way),
+so conventions are more consistent and intuitive.</li>
+<li>We introduced <code>nvim_chan_set()</code> to set per-channel properties such as <code>detach</code>
+and <code>trust</code>.</li>
+<li><a href="https://neovim.io/doc/user/lua/#vim.pos">vim.pos</a> and
+<a href="https://neovim.io/doc/user/lua/#vim.range">vim.range</a> are reaching maturity,
+and will find their way into more of the stdlib.</li>
+</ul>
+<h2 id="ui">UI</h2>
+<p><a href="https://neovim.io/doc/user/lua/#vim.ui.img">vim.ui.img</a> displays images using
+the kitty graphics protocol. We plan to generalize this in the UI protocol, for
+non-terminal GUI clients.</p>
+<p><code>'wrap'</code> is conceal-aware, which means lines with extmark-concealed regions will
+wrap “visually”, the way you would expect.</p>
+<p><img src="https://neovim.io/images/2026/wrap-conceal-aware.jpg" alt="conceal-aware wrap"></p>
+<h2 id="plugins">Plugins</h2>
+<p><a href="https://neovim.io/doc/user/pack/#vim.pack">vim.pack</a> supports
+<a href="https://packspec.org/">packspec</a>, so plugins can declare dependencies.</p>
+<p><a href="https://neovim.io/doc/user/dev_test/#dev-test-plugin">:help dev-test-plugin</a>
+documents how to use Nvim’s own test framework in your plugin repo/CI.
+Further work is <a href="https://github.com/neovim/neovim/issues/34592#issuecomment-6771450985">planned</a>
+to make this even more “turnkey”.</p>
+<h2 id="architecture">Architecture</h2>
+<p>Migrating business logic from C to Lua is now operationalized and routine. We
+are seeing code reductions of 2x or 3x, while also improving the same features.
+For example, <a href="https://github.com/neovim/neovim/pull/37831">migrating</a> the <code>:help local-additions</code> feature gained a bonus layout improvement. Thus the codebase
+becomes more reliable, smaller, and more featureful, at negligible cost.</p>
+<p>We continue to invest in the Zig build, which helped achieve our WebAssembly
+(WASM) build (a GSoC 2026 <a href="https://github.com/neovim/neovim/pull/40008">student project</a>).
+Our <a href="https://github.com/neovim/neovim/releases">releases</a> include WASM artifacts
+for every commit. You can try it right now:</p>
+<pre><code>curl -LO https://github.com/neovim/neovim/releases/download/nightly/nvim-wasm-emscripten.zip
+unzip nvim-wasm-emscripten.zip -d nvim-wasm
+python3 nvim-wasm/serve.py
+# Now visit http://localhost:8002 in your web browser!
+</code></pre>
+<p>WASM is a path for running Nvim in a more flexible (and controlled) way, in more
+places such as smartphones, browsers, and any environment where a <code>nvim</code> binary
+is not readily available.</p>
+<h2 id="whither">Whither</h2>
+<p>What next? Nvim 0.14 topics:</p>
+<ul>
+<li>libghostty, <code>:terminal</code> reflow</li>
+<li>Unified event/hooks system. Key to a holistic, reflective feeling.</li>
+<li>Redesign sessions. Important for “multiplayer”, <a href="https://github.com/neovim/neovim/issues/42995">OSC 7577</a>.</li>
+<li>Security posture. <code>:trust</code> UX.</li>
+<li>WASM</li>
+<li>nvim-treeconfig</li>
+<li><a href="https://neovim.io/doc/user/api/#namespace">Namespaces</a>, generic “tagging” + storage</li>
+<li>Marks: “stacks”, workspace-local, unify marks+extmarks</li>
+</ul>
+<h2 id="thither">Thither</h2>
+<p>0.13 is the first release that feels, to me, like a finished product, with
+respect to our original 2014 plans. Of course there are always more <a href="https://github.com/neovim/neovim/pull/40463">dark
+rituals</a> to explore. But it
+finally feels like wherever we go next will be “new”.</p>
+<p>Back in 2010, the purpose of text editors was in question. <a href="https://eclim.sourceforge.net/">Vim</a>
+and <a href="https://cedet.sourceforge.net/">Emacs</a> struggled to answer the question.
+Then LSP tabled the question. And now, AI agents are raising the question again.</p>
+<p>The times are strange, exciting, and disorienting. Editing text is less relevant
+than of yore. Nvim has always occupied a niche, and intentionally so, in order to
+have a clear purpose: “everything” means “nothing”, so we must pick a lane and
+focus on it. That benefits actors and audience.</p>
+<p>Neovim and Emacs persist because they adopt the <a href="https://sink.io/jmk/neovimconf-2024/#why-optionality">capybara
+approach</a>. That’s
+<em>unintentional</em> if only an accidental lack of people and money is impeding
+a boil-the-ocean vision. For Neovim it is <em>intentional</em> in
+a <a href="https://en.wikipedia.org/wiki/Sabermetrics">moneyball</a> sense: doing a lot
+with a little is high-leverage, and avoids <a href="https://blog.jetbrains.com/blog/2026/12/01/jetbrains-at-26-our-priorities/">unrightable
+cargo</a>.</p>
+<p>Like others, I’m feeling around for the best workflows and trying to decide
+where to spend time. There is no such thing as equilibrium in software. Things
+die if they don’t move.</p>
+<p>The project management of Nvim is in fact more work than ever. It’s full-time
+work, not a hobby. In order for Nvim to stay relevant, there is still another
+year of design and refactoring needed. Some parts have been neglected, such as
+Vim’s old <code>:mksession</code> format, and that needs a redesign. AI can always produce
+“something” easily, but to get good software, humans need to think carefully
+about how things are done.</p>
+<p>Stay frosty…</p>
+<p>— Justin M. Keyes</p>
+
+        </div></div>

@@ -1,0 +1,426 @@
+<div id="readability-page-1" class="page"><div data-hpc="true" containertiming="hpc"><article itemprop="text">
+<p dir="auto">iDroid runs the user space of an unmodified iOS firmware on Android: launchd, about two
+hundred daemons, backboardd and SpringBoard, up to the Home Screen. The firmware's code
+runs natively on the Android device's arm64 CPU, inside an ordinary app, without root.
+There is no CPU emulation and no hypervisor: a small program, <code>ikernel</code>, stands in for
+the XNU kernel.</p>
+<p dir="auto"><strong>Work in progress.</strong> iDroid contains no Apple software: the app downloads the firmware
+from Apple's servers onto the device. Website: <a href="https://idroid.run/" rel="nofollow">idroid.run</a>.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">How it works</h2><a id="user-content-how-it-works" aria-label="Permalink: How it works" href="#how-it-works"></a></p>
+<ul dir="auto">
+<li><strong><code>ikernel</code> plays XNU.</strong> It maps the firmware's dyld shared cache, dyld and the
+program, and enters them. Every <code>svc #0x80</code> the guest makes is trapped by a seccomp
+filter keyed on the instruction's address and answered by <code>ikernel</code>: BSD system calls,
+Mach traps, Mach IPC (ports, rights, messages, MIG requests to kernel objects),
+kqueue/kevent, the pthread workqueue, IOKit.</li>
+<li><strong>Each iOS process is a Linux process</strong>, made by <code>fork</code>. The kernel state they share
+(ports, messages, the process table) lives in one shared memory arena.</li>
+<li><strong>The shared cache is prepared once, ahead of the boots</strong> (<code>fwprep cache</code>): rebased at slide
+0, with the thread-pointer reads rewritten. arm64e code runs with the
+pointer-authentication keys switched off, so signed pointers are plain pointers.</li>
+<li><strong>The hardware is described, not emulated.</strong> The IOKit registry is built from the
+phone's own device tree (<code>fwprep registry</code>). The display is a framebuffer service
+that Core Animation's software renderer draws into; touch and the buttons are HID event
+services. The speaker is iDroid's own code inside iOS: an audio driver
+(<code>guest/audio</code>), loaded by the phone's audio server as a third party's would be, that
+hands the mixed sound to <code>ikernel</code>.</li>
+<li><strong>The Android app is the phone.</strong> It carries <code>ikernel</code> as a native library, keeps the
+firmware in its data directory, boots launchd when opened, shows the screen and plays
+the sound. Every
+iOS process is a child of the app's process, with its uid, inside its sandbox.</li>
+</ul>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Requirements</h2><a id="user-content-requirements" aria-label="Permalink: Requirements" href="#requirements"></a></p>
+<ul dir="auto">
+<li>An arm64 Android device with LSE atomics, Linux 5.13 or later (5.10 where the processor
+has no pointer authentication: 5.13 is for turning its keys off), 8 GB of memory and
+50 GB of free storage. RCpc, JSCVT and pointer authentication (Armv8.3) are not required:
+the shared cache's authenticated branches and loads are rewritten to plain ones when it
+is prepared (and LDAPR to LDAR where the processor has no RCpc), and where the processor
+lacks them, ikernel does what is left of them in software when they trap
+(experimental). The emulator works too, drawing on the CPU.</li>
+<li>To build: a Mac with Xcode (the iOS SDK builds the parts that run inside iOS), the
+Android SDK (platform 36, build-tools) and NDK 29, CMake and Ninja, a JDK, Go and Python 3
+(<a href="https://github.com/astral-sh/uv"><code>uv</code></a> for <code>fw/isa_census.py</code>); for the scripts that
+work with a device, <code>adb</code>. The scripts find the SDK in <code>ANDROID_HOME</code> and the NDK in
+<code>ANDROID_NDK</code>, and talk to the device named by <code>ANDROID_SERIAL</code> (default
+<code>emulator-5554</code>). Hardware rendering needs more (<a href="https://github.com/tiann/iDroid/blob/main/gpu/README.md">gpu/README.md</a>).</li>
+<li>The firmware: the IPSW of iOS 27.2.1 (24B156) for iPhone14,7. The app downloads the
+parts of it that it uses from Apple's servers. It is Apple's software, under Apple's
+license; complying with that license is up to you.</li>
+</ul>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Getting started</h2><a id="user-content-getting-started" aria-label="Permalink: Getting started" href="#getting-started"></a></p>
+<p dir="auto">Download the latest <code>iDroid-*.apk</code> from <a href="https://github.com/tiann/iDroid/releases">Releases</a>
+(built with hardware rendering), install it and open it. Until the device is set up, the
+app opens a first-run guide (<code>SetupActivity</code>) that:</p>
+<ol dir="auto">
+<li>checks the processor, kernel, memory and free storage, and probes the GPU;</li>
+<li>has the user lift Android's limit on an app's child processes ("phantom processes": 32
+by default, a boot has hundreds; Developer options from Android 13, ADB on 12) and
+allow background running;</li>
+<li>downloads the firmware's three members it needs (the device tree, the System volume and
+the OS cryptex, about 11 GB) from Apple's CDN with HTTP ranges, resumable and checked
+against the archive's CRCs, into <code>files/firmware/</code>;</li>
+<li>makes the root with <code>tools/fwprep</code> (Go, packed as <code>libfwprep.so</code>): it reads the APFS
+images straight out of the AEA archives (the key from the URL Apple puts in them),
+unpacks the System volume and the OS cryptex, prepares the shared cache, writes the
+IOKit registry and makes the Data volume, about two minutes on a phone.</li>
+</ol>
+<p dir="auto">Then it boots iOS. The first boot of a new Data volume is the phone's first boot after a
+restore, and takes minutes at the Apple logo with a progress bar. Later boots take under
+a minute and end at the Home Screen: there is no lock screen (the Android device has its
+own), the screen stays on, and the side button does not lock. iOS keeps running while the
+app is in the background; force-stopping the app ends it.</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">Building</h3><a id="user-content-building" aria-label="Permalink: Building" href="#building"></a></p>
+<p dir="auto">To build the app yourself:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="scripts/build.sh            # ikernel                -&gt; build/android/ikernel
+scripts/build-audio.sh      # the speaker's driver   -&gt; build/guest-audio
+scripts/build-installer.sh  # the IPA installer      -&gt; build/guest-installer
+scripts/build-apk.sh        # the Android app        -&gt; build/apk/idroid.apk"><pre><code data-language="shell">scripts/build.sh            # ikernel                -&gt; build/android/ikernel
+scripts/build-audio.sh      # the speaker's driver   -&gt; build/guest-audio
+scripts/build-installer.sh  # the IPA installer      -&gt; build/guest-installer
+scripts/build-apk.sh        # the Android app        -&gt; build/apk/idroid.apk</code></pre></div>
+<p dir="auto"><code>build-apk.sh</code> also builds <code>tools/fwprep</code> for Android (with Go) and packs what is built of
+the rest; without a part it says what the app will lack. With <code>scripts/gpu-sources.sh</code> and
+<code>scripts/build-gpu.sh</code> run before, the app draws with the GPU
+(<a href="#hardware-rendering">Hardware rendering</a>).</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">From a computer</h3><a id="user-content-from-a-computer" aria-label="Permalink: From a computer" href="#from-a-computer"></a></p>
+<p dir="auto"><code>scripts/demo.sh</code> installs the app over adb and opens it; <code>scripts/demo.sh stop</code> stops
+iOS and the app. Where the app has no root yet, it puts a firmware staged by hand into
+the app: the System volume is copied from <code>/data/local/tmp/idroid/root</code> (the app is
+debuggable, so <code>run-as</code> can write its data directory) and a new Data volume is made from
+<code>work/rootfs/private/var</code>. Every run writes the IOKit registry from
+<code>work/fw/dt/d27ap.dtree</code> and brings the Data volume's preparation (<code>fwprep data</code>) up to
+date. It also lifts the child-process limit with <code>device_config</code>; that setting is the
+device's and stays.
+<code>demo.sh</code> leaves <code>files/setup-by-script</code> beside the root, and the app then boots without
+the guide; <code>files/setup-ignore-space</code> lets the guide go on without the free storage it
+asks for.</p>
+<p dir="auto">Some scripts also read the firmware on the computer, under <code>work/</code> (git-ignored):</p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Path</th>
+<th>What</th>
+<th>Used by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>work/fw/24B156-iPhone14,7/…/dyld_shared_cache_arm64e*</code></td>
+<td>the shared cache as it is in the IPSW</td>
+<td><code>scripts/sym.sh</code>, <code>scripts/build-gpu.sh</code></td>
+</tr>
+<tr>
+<td><code>work/cache/24B156/</code></td>
+<td>the prepared cache: <code>build/host/fwprep cache -from CACHE_DIR work/cache/24B156</code> (<code>scripts/build-fwprep.sh host</code> builds it)</td>
+<td><code>fwprep cache -patch-only</code></td>
+</tr>
+<tr>
+<td><code>work/fw/dt/d27ap.dtree</code></td>
+<td>the phone's device tree</td>
+<td><code>scripts/boot.sh</code>, <code>scripts/demo.sh</code></td>
+</tr>
+<tr>
+<td><code>work/rootfs/</code></td>
+<td>the root file system, unpacked</td>
+<td><code>scripts/demo.sh</code> with a staged root</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto"><code>fwprep ls</code>, <code>fwprep extract</code> and <code>fwprep decrypt</code> read the IPSW's AEA archives and
+APFS images on the computer as well; <a href="https://github.com/blacktop/ipsw"><code>ipsw</code></a> does too.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Hardware rendering</h2><a id="user-content-hardware-rendering" aria-label="Permalink: Hardware rendering" href="#hardware-rendering"></a></p>
+<p dir="auto">On a phone whose GPU can do it iOS draws with that GPU: its Metal goes through
+<a href="https://github.com/steelbrain/reims-vgpu">reims-vgpu</a> to Vulkan, and the frames reach
+the screen without a copy, at the screen's refresh rate. An app built after
+<code>scripts/gpu-sources.sh</code> (fetches and patches the sources) and <code>scripts/build-gpu.sh</code>
+carries the GPU's host and starts it itself; without them, or on a device without such
+a GPU, iOS draws on the CPU. What the parts are, how to build, boot, test and measure
+is in <a href="https://github.com/tiann/iDroid/blob/main/gpu/README.md">gpu/README.md</a>.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">The app</h2><a id="user-content-the-app" aria-label="Permalink: The app" href="#the-app"></a></p>
+<p dir="auto"><code>app/</code> (package <code>dev.idroid.panel</code>, plain Java, built without Gradle) shows the panel on
+the whole screen, under Android's hidden system bars and around a camera cutout; where
+the screen's shape is not the panel's, the panel is as large as fits. There are no
+buttons on it: the Android volume keys are the phone's, and with no lock screen the side
+button has nothing to do (should iOS turn the panel off, a touch presses it). Swipes from
+the screen's edges reach iOS as its own edge swipes (Home, Control Center); Android shows
+its bars over the picture for a moment when one starts there.</p>
+<p dir="auto">What iOS plays on its speaker, the app plays (<code>AudioLink.java</code>, an <code>AudioTrack</code>), while
+it is on screen. iOS sets its own volume with the volume keys; Android's media volume
+applies on top of it.</p>
+<p dir="auto">While iOS has no picture to show, the panel shows the project's own: an Android robot
+with an apple on its belly, iOS inside Android. <code>BootAnimation.java</code> animates it (the
+robot tips its head open like a lid, the apple hops in), but the animation is switched
+off for now (<code>PanelView.ANIMATE</code>), because redrawing the screen sixty times a second
+takes the processors iOS is booting on. The launcher icon is the same picture;
+<code>tools/gen_logo.py</code> writes its vectors and <code>assets/idroid-logo.svg</code>.</p>
+<p dir="auto">An <code>.ipa</code> shared to the app or opened with it from Android ("Install in iOS") is
+installed in iOS and shows on the last Home Screen page. <code>Installer.java</code> unpacks the
+<code>.app</code> into an inbox in the root; a daemon inside iOS (<code>guest/installer</code>, the launchd job
+<code>dev.idroid.installd</code>) makes its containers, moves it in and has the app database rebuilt.
+Only apps whose code is not encrypted run: an App Store download is encrypted, a build of
+one's own is not.</p>
+<p dir="auto">iOS's log: <code>adb shell run-as dev.idroid.panel cat files/ikernel.log</code>.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Development</h2><a id="user-content-development" aria-label="Permalink: Development" href="#development"></a></p>
+<div dir="auto" data-snippet-clipboard-copy-content="scripts/build-guest.sh      # tests/guest -&gt; build/guest (needs the iOS SDK)
+scripts/run.sh --log missing /usr/local/bin/foundation   # one guest program under ikernel
+scripts/test-guest.sh       # every self-checking test, guest and host side
+scripts/test-audio.sh       # boots iOS, plays a tone in it, and listens for it on the audio link
+scripts/boot.sh [options]   # boots iOS as adb's shell user, outside the app
+scripts/sym.sh 0x18053efd8  # guest address -&gt; symbol in the firmware's cache"><pre><code data-language="shell">scripts/build-guest.sh      # tests/guest -&gt; build/guest (needs the iOS SDK)
+scripts/run.sh --log missing /usr/local/bin/foundation   # one guest program under ikernel
+scripts/test-guest.sh       # every self-checking test, guest and host side
+scripts/test-audio.sh       # boots iOS, plays a tone in it, and listens for it on the audio link
+scripts/boot.sh [options]   # boots iOS as adb's shell user, outside the app
+scripts/sym.sh 0x18053efd8  # guest address -&gt; symbol in the firmware's cache</code></pre></div>
+<p dir="auto">Two places on a device can hold the firmware, and the scripts take either
+(<code>IDROID_TARGET</code>, <code>scripts/device.sh</code>): <code>shell</code>, the default, is <code>/data/local/tmp/idroid</code>,
+run as adb's shell user; <code>app</code> is the app's own data, reached as the app's user with
+<code>run-as</code>. One is enough, and the firmware is 28 GB: on a device that has the app's, the
+tests run on it, beside the app's system and without ending it:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="IDROID_TARGET=app scripts/run.sh /usr/local/bin/foundation
+IDROID_TARGET=app scripts/test-guest.sh"><pre><code data-language="shell">IDROID_TARGET=app scripts/run.sh /usr/local/bin/foundation
+IDROID_TARGET=app scripts/test-guest.sh</code></pre></div>
+<p dir="auto">There this build's <code>ikernel</code> is put into the app's <code>files/dev</code> and run from it, with a
+scratch directory of its own (<code>run-as</code> may execute the app's files, which the app itself
+may not): a change needs no new package to be tried. The app's system takes ikernel
+options from <code>files/ikernel.args</code>, one argument a line, at its next boot.</p>
+<p dir="auto"><code>scripts/boot.sh</code> runs the same system from <code>/data/local/tmp/idroid</code> as the shell user,
+where logs are within reach and any <code>ikernel</code> option can be given:</p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Option</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--log trap,missing,load,vm,path,enter,caller,frames</code></td>
+<td>what to trace: every trap, unimplemented calls, images, memory, paths, trap entries, callers' stacks; <code>frames</code>: once a second, the swaps the display showed and how long each waited</td>
+</tr>
+<tr>
+<td><code>--only PROG,…</code></td>
+<td>trace only these programs</td>
+</tr>
+<tr>
+<td><code>--guest-env K=V</code></td>
+<td>adds to the environment of the traced programs (<code>OS_ACTIVITY_DT_MODE=1</code> sends os_log to stderr)</td>
+</tr>
+<tr>
+<td><code>--probe ADDR[:HITS[:REG:OFF]]</code>, <code>--poke ADDR=INSN</code></td>
+<td>log registers at a guest address; patch an instruction</td>
+</tr>
+<tr>
+<td><code>--panel-port N</code></td>
+<td>the panel link's port (0: none)</td>
+</tr>
+<tr>
+<td><code>--scratch DIR</code></td>
+<td>where this run keeps its own state (the shared arena), for a guest run beside a booted system on the same root</td>
+</tr>
+<tr>
+<td><code>--gpu SOCKET</code>, <code>--gpu-not PROG</code>, <code>--gpu-record FILE</code></td>
+<td>hardware rendering: the GPU's host to carry Metal out (<a href="https://github.com/tiann/iDroid/blob/main/gpu/README.md">gpu/README.md</a>); programs that get no GPU; answers from a device's record with no host</td>
+</tr>
+<tr>
+<td><code>--refresh HZ</code></td>
+<td>the panel's refresh rate (60): how often Core Animation draws at most, and what the app asks this phone's screen for</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">Inside the app the same options go, one per line, into <code>files/ikernel.args</code>; a guest
+program named in <code>files/ikernel.run</code> runs instead of launchd.</p>
+<p dir="auto"><strong>The panel link</strong> (<code>kernel/hostlink.h</code>) is how the screen leaves <code>ikernel</code>: a TCP socket
+on 127.0.0.1:27042 served by the process that owns the framebuffer (backboardd). Frames
+(when the picture changes, at most 30 a second) and the panel's power state go out;
+touches and button changes come in. The app is one client; <code>tools/panel.py</code> is another,
+for the development machine:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="adb forward tcp:27042 tcp:27042
+tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png"><pre><code data-language="shell">adb forward tcp:27042 tcp:27042
+tools/panel.py swipe 0.5 0.995 0.5 0.3 shot home.png</code></pre></div>
+<p dir="auto">It serves several clients at once, the app among them. A client started before
+backboardd is up (some twenty seconds into a boot) reaches nothing and hangs.</p>
+<p dir="auto"><strong>The audio link</strong> is the speaker's way out, a second socket on the next port (27043).
+The driver in the phone's audio server (<code>guest/audio/idroid_audio.c</code>: an
+AudioServerPlugIn with one output device, <code>Speaker</code>, the name the firmware's audio
+routing knows the built-in speaker by) writes each cycle of mixed sound to
+<code>/dev/idroid-audio</code>, a device only <code>ikernel</code> has; <code>ikernel</code> sends it to the link's client:
+16-bit stereo at 48 kHz, only while something plays. <code>tools/panel.py listen out.wav 10</code>
+records it on the development machine. Everything above the driver is the firmware's
+own: audio sessions, routes, volume, mixing.</p>
+<p dir="auto">Things that cost time:</p>
+<ul dir="auto">
+<li>The device's <code>grep</code> is toybox's: <code>a\|b</code> matches nothing, without a word. <code>grep -E 'a|b'</code>
+there (and <code>-a</code> on the logs), or pull the file and search it on the Mac.</li>
+<li><code>adb shell kill -30 PID</code> (the host pid of a guest process) writes every guest thread's
+pc and frames to the log; <code>scripts/sym.sh</code> names the addresses. It stops the process for
+seconds.</li>
+<li>A guest's stderr and os_log reach the log only with <code>--log trap</code>, for the programs
+<code>--only</code> names.</li>
+<li><code>scripts/run.sh</code> under the shell target ends the system booted there (they share the
+directory's arena); a guest run beside a booted system needs <code>--scratch</code>, as
+<code>scripts/test-gpu.sh</code> and <code>run.sh</code> under the app target do it.</li>
+<li>As the app's user, a walk over all of <code>/proc</code> takes eight seconds on a phone (every
+other user's process is refused, one by one): <code>ps -o pid= -u $(id -u)</code> first.</li>
+<li>A boot that is slow is usually waiting for a daemon that hangs or keeps dying, not
+working: look for what restarts, and for watchdogs at 10, 60, 240 and 300 seconds.</li>
+<li>The first boot of a new Data volume takes minutes (the migration, 49 system apps); with
+the app's window in front it takes three times as long on the emulator, where every
+frame of the progress bar crosses the panel link.</li>
+<li>This firmware's launchd takes its jobs from one cache, <code>/System/Library/xpc/launchd.plist</code>
+alone: a plist dropped into a LaunchDaemons directory is ignored. A test that must be a
+job is added to the cache for one boot (<code>scripts/test-audio.sh</code>).</li>
+<li>dyld refuses unsigned code in the root; an ad hoc signature (<code>codesign -s -</code>) is enough.</li>
+</ul>
+<p dir="auto"><code>scripts/prepare-data.sh</code> (run by <code>run.sh</code>, <code>boot.sh</code> and <code>demo.sh</code>) runs <code>fwprep data</code> on
+the device, which makes what a restore leaves on a device: directories of the Data volume,
+the persona manifest, a finished Setup Assistant, the daemons of missing hardware switched
+off, and the disk, a sparse image that the firmware's own <code>newfs_apfs</code> formats as the APFS
+container. The image is what <code>/dev/disk0s1</code> reads as (the boot-time <code>fsck</code> checks it); the
+files themselves live in the root directory. It also switches the lock screen off
+(SpringBoard's <code>SBDontLockEver</code>, as a managed preference of the user); with
+<code>IDROID_LOCKSCREEN=1</code> in the environment the phone keeps it.</p>
+<p dir="auto"><code>tools/fwprep</code> is the one place each step of the firmware's preparation is written: the
+app's install and the scripts run the same code. A new patch of the shared cache's code
+goes into <code>codePatches</code> in <code>tools/fwprep/cache.go</code>; <code>fwprep cache -patch-only DIR</code> adds it
+to a cache prepared before (<code>work/cache/24B156</code>, or a device's
+<code>private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld</code>).</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Layout</h2><a id="user-content-layout" aria-label="Permalink: Layout" href="#layout"></a></p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Path</th>
+<th>What</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kernel/</code></td>
+<td><code>ikernel</code> (C++20, static, Android arm64)</td>
+</tr>
+<tr>
+<td><code>kernel/entry.S</code>, <code>signals.cpp</code></td>
+<td>entering guest code; the signal path (x18 and TPIDR_EL0 switching)</td>
+</tr>
+<tr>
+<td><code>kernel/loader.cpp</code>, <code>commpage.cpp</code></td>
+<td>shared cache, dyld, executable, initial stack, commpages</td>
+</tr>
+<tr>
+<td><code>kernel/trap.cpp</code>, <code>bsd*.cpp</code>, <code>mach.cpp</code></td>
+<td>trap dispatch; BSD calls, sysctl, proc_info; Mach traps</td>
+</tr>
+<tr>
+<td><code>kernel/ipc.cpp</code>, <code>mig.cpp</code></td>
+<td>ports, rights, messages, port sets, timers; MIG routines of kernel objects</td>
+</tr>
+<tr>
+<td><code>kernel/threads.cpp</code>, <code>kevent.cpp</code></td>
+<td>pthreads, the workqueue, semaphores; kqueue, kevent, workloops</td>
+</tr>
+<tr>
+<td><code>kernel/proc.cpp</code>, <code>shm.cpp</code>, <code>vm.cpp</code>, <code>memobj.cpp</code></td>
+<td>processes; the shared arena and its locks; the guest address space; memory entries</td>
+</tr>
+<tr>
+<td><code>kernel/iokit.cpp</code>, <code>iosurface.cpp</code>, <code>hostlink.cpp</code></td>
+<td>IOKit registry and user clients (framebuffer, HID, keybag); IOSurface; the panel link and the audio link</td>
+</tr>
+<tr>
+<td><code>kernel/gen/</code></td>
+<td>trap and MIG routine names, generated from XNU's tables (<code>tools/gen_*_names.py</code>)</td>
+</tr>
+<tr>
+<td><code>fw/</code></td>
+<td><code>isa_census.py</code> (which instructions the firmware's cache uses)</td>
+</tr>
+<tr>
+<td><code>tools/fwprep/</code></td>
+<td>the firmware's preparation (Go), on the device and on a computer alike: the images out of the AEA archives, the shared cache (<code>cache.go</code>), the IOKit registry from the device tree (<code>registry.go</code>), the Data volume (<code>data.go</code>); <code>scripts/build-fwprep.sh</code> builds it for Android and for this machine</td>
+</tr>
+<tr>
+<td><code>tools/</code></td>
+<td>also <code>panel.py</code> (panel and audio link client), <code>gen_logo.py</code></td>
+</tr>
+<tr>
+<td><code>guest/audio/</code></td>
+<td>the speaker's driver, loaded by iOS's audio server (built with the iOS SDK, arm64e)</td>
+</tr>
+<tr>
+<td><code>guest/installer/</code></td>
+<td>the IPA installer's daemon inside iOS (<code>scripts/build-installer.sh</code>)</td>
+</tr>
+<tr>
+<td><code>gpu/</code></td>
+<td>hardware rendering: the GPU's host process, patches to reims-vgpu and metal2vulkan, the Metal bundle's build, tests (<a href="https://github.com/tiann/iDroid/blob/main/gpu/README.md">gpu/README.md</a>)</td>
+</tr>
+<tr>
+<td><code>app/</code></td>
+<td>the Android app</td>
+</tr>
+<tr>
+<td><code>scripts/</code></td>
+<td>build, run, boot, demo, tests; <code>device.sh</code> says where iOS lives on the device (<code>IDROID_TARGET=shell</code> or <code>app</code>)</td>
+</tr>
+<tr>
+<td><code>tests/guest/</code></td>
+<td>test programs that run as iOS processes (built with the iOS SDK, arm64e)</td>
+</tr>
+<tr>
+<td><code>tests/host/</code></td>
+<td>tests of <code>ikernel</code>'s own parts, run on the device</td>
+</tr>
+<tr>
+<td><code>site/</code></td>
+<td>the website, <a href="https://idroid.run/" rel="nofollow">idroid.run</a>, published to GitHub Pages by <code>.github/workflows/site.yml</code> on a push to <code>main</code></td>
+</tr>
+<tr>
+<td><code>spikes/p0probe.c</code></td>
+<td>checks what a host allows (seccomp traps, PAuth keys, …)</td>
+</tr>
+<tr>
+<td><code>work/</code> (ignored)</td>
+<td>firmware, root file system, prepared cache; under <code>work/src</code>, Apple's open sources (for reference; <code>kernel/gen/</code> was made from the tables of <a href="https://github.com/apple-oss-distributions/xnu">xnu</a> at <code>xnu-12377.1.9</code>) and the reims-vgpu and metal2vulkan working copies</td>
+</tr>
+<tr>
+<td><code>build/</code> (ignored)</td>
+<td>everything built</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Legal</h2><a id="user-content-legal" aria-label="Permalink: Legal" href="#legal"></a></p>
+<p dir="auto">iDroid is an independent project, not affiliated with or endorsed by Apple or Google.
+iOS and iPhone are trademarks of Apple Inc.; Android is a trademark of Google LLC.</p>
+<p dir="auto">This repository contains no firmware and no code of Apple's. <code>kernel/gen/</code> holds names
+of system calls and MIG routines taken from the tables in Apple's open-source XNU;
+<code>gpu/bundle/compat/</code> declares a few calls and records as those sources give them, and
+names one class of the firmware's IOGPU framework, for the link.</p>
+<p dir="auto">The Android robot in the app's icon and boot picture is reproduced or modified from work
+created and shared by Google and used according to terms described in the
+<a href="https://creativecommons.org/licenses/by/3.0/" rel="nofollow">Creative Commons 3.0 Attribution License</a>.
+The apple is the project's own drawing.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">License</h2><a id="user-content-license" aria-label="Permalink: License" href="#license"></a></p>
+<p dir="auto">Copyright (C) 2026 the iDroid authors (each commit's author, in the git history).</p>
+<p dir="auto">iDroid is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version (<a href="https://github.com/tiann/iDroid/blob/main/LICENSE">LICENSE</a>). It is
+distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even
+the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. Each source
+file names its license on its first line (<code>SPDX-License-Identifier</code>).</p>
+<p dir="auto">As section 7(e) of the GPL allows, the license grants no rights under trademark law to
+the name "iDroid" or to the project's picture: a changed version takes a name and an icon
+of its own (<a href="https://github.com/tiann/iDroid/blob/main/TRADEMARKS.md">TRADEMARKS.md</a>).</p>
+<p dir="auto">Other people's work in the repository and in the app stays under its own license:</p>
+<ul dir="auto">
+<li><code>gpu/patches/</code> holds changes to reims-vgpu and metal2vulkan, which are their authors'
+under the GNU GPL (version 2 or later) or LGPL (version 3 or later); the patches, and
+<code>gpu/bundle/compat/</code> that the bundle's build uses, carry those licenses
+(<code>GPL-2.0-or-later OR LGPL-3.0-or-later</code>). The app carries the two built from their
+sources at the commits <code>scripts/gpu-sources.sh</code> pins, with these patches.</li>
+<li><code>tools/fwprep/aea/</code> is blacktop's, under the MIT license
+(<a href="https://github.com/tiann/iDroid/blob/main/tools/fwprep/aea/LICENSE">its LICENSE</a>).</li>
+</ul>
+<p dir="auto">Contributions are under the license of the files they change, signed off under the
+Developer Certificate of Origin: <a href="https://github.com/tiann/iDroid/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
+</article></div></div>
