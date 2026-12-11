@@ -1,0 +1,311 @@
+<div id="readability-page-1" class="page"><div> 
+<p><em>Part 2 of a blog series on how to build Agent Swarms from scratch. <a href="https://huggingface.co/blog/training-swarms#our-first-experiment-four-agents-ordering-numbers">Read part 1</a>.</em></p>
+<p>In this series, we want to train agents to collaborate in multi-agent systems. We want to do it locally, and we want to do it cheaply, so that it can be fun! In Part 1, each of four small agents received one number, and training helped them share their numbers and return a sorted list. That shows a small model can learn to communicate, but the task is somewhat contrived. No single agent could see all four numbers, so there was no single-agent baseline to measure the team against. That leaves the question this series keeps asking: when agents communicate, does it help, or did we only spend more compute?</p>
+<p>In Part 1, each agent held information the others needed. Here we ask when it’s worth spending tokens on communication. At the same generation budget, does sharing lead to better answers? At the same answer quality, does it get us there sooner? We start with the first question on a laptop. We run the same questions with clues split across agents and with every clue visible to everyone.</p>
+<h2>
+	<a id="what-do-we-expect-from-a-multi-agent-system" href="#what-do-we-expect-from-a-multi-agent-system" rel="nofollow">
+		
+	</a>
+	<span>
+		What do we expect from a multi-agent system?
+	</span>
+</h2>
+<p>We want agents to solve harder tasks together or solve the same tasks faster. The sketch shows what that could look like using the same model in every setup. Higher means more tasks solved. Farther left means less time to answer.</p>
+
+
+<p>In this sketch, the team moves up by sharing useful clues and left by doing work in parallel. In practice, the time saved has to outweigh the time spent coordinating. We have a <strong>solo</strong> agent performing the task, a slower <strong>serial solo</strong>, an improved but slower <strong>independent vote of 4 agents</strong>, and an improved faster <strong>communicating team</strong>.</p>
+<p>To measure what communication adds, compare the team with independent agents at the same token budget. To measure speed, compare how long each setup takes to reach the same solve rate.</p>
+<h2>
+	<a id="whats-the-baseline-for-a-swarm" href="#whats-the-baseline-for-a-swarm" rel="nofollow">
+		
+	</a>
+	<span>
+		What’s the baseline for a swarm?
+	</span>
+</h2>
+<p>We’ll use the evaluation ladder from <em><a href="https://huggingface.co/papers/2611.32606">Recursive Collective Intelligence: Emergence on an Equal-Budget Ladder in Multi-Agent LLM Systems</a></em>. The ladder tests when communicating agents beat independent attempts at the same cost.</p>
+<p>We compare three ways to spend the same token budget on the same questions. <strong>Serial solo</strong> gives one agent the entire budget. An <strong>independent vote</strong> splits it across four agents and takes their most common answer. A <strong>communicating team</strong> adds a message board before the vote. Here’s what that looks like with 4,096 generated tokens per question.</p>
+<div>
+	<table>
+		<thead><tr>
+<th><strong>System</strong></th>
+<th><strong>What we buy with 4,096 tokens</strong></th>
+</tr>
+
+		</thead><tbody><tr>
+<td>Serial solo (Solo)</td>
+<td>Give one solver the whole allowance to work through the problem and submit an answer.</td>
+</tr>
+<tr>
+<td>Independent vote (maj@4)</td>
+<td>Give four copies up to 1,024 tokens each. Keep their work private and take the most frequent final answer, with a tie rule fixed in advance.</td>
+</tr>
+<tr>
+<td>Communicating Team (Team@4)</td>
+<td>Give the same four copies the same total allowance. They can spend some of it writing messages, read what the others sent, then submit answers under the same voting rule.</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>Suppose four agents answer independently to some question and give answers <strong>B, A, A, A</strong>, whilst the correct answer is B. One agent got it right on its own, but the majority vote picks A. If the agents can talk, the agent that chose B could share the evidence behind its answer. If two others switch to B, the team gets it right. We want to measure <strong>how often sharing evidence leads to a better answer than voting on independent attempts</strong>.</p>
+<div>
+	<table>
+		<thead><tr>
+<th><strong>Metric</strong></th>
+<th><strong>How to read it</strong></th>
+</tr>
+
+		</thead><tbody><tr>
+<td><strong>Solo accuracy (pass@1)</strong></td>
+<td>The share of questions one independent attempt gets right.</td>
+</tr>
+<tr>
+<td><strong>Majority vote (Maj@n)</strong></td>
+<td>The share of questions the most common independent answer gets right.</td>
+</tr>
+<tr>
+<td><strong>pass@n</strong></td>
+<td>The share of questions where at least one of n independent attempts is correct. If just one of four gets it right, pass@4 counts that question as a success.</td>
+</tr>
+<tr>
+<td><strong>Matched budget</strong></td>
+<td>How many independent attempts the swarm’s generated tokens would buy. That number sets the vote and pass@n baselines.</td>
+</tr>
+<tr>
+<td><strong>Margin</strong></td>
+<td>Swarm accuracy minus pass@n at the matched budget. A positive margin means the swarm solved a larger share of questions.</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>The evaluation ladder raises the bar at each level. At <strong>level 1</strong>, the swarm beats one ordinary independent attempt. At <strong>level 2</strong>, it beats the vote from as many independent attempts as its tokens would buy. At <strong>level 3</strong>, it beats <strong>pass@n</strong> at that same cost. Pass@n gives the independent group credit whenever <em>any</em> of its answers is correct. We can calculate it after the fact using the answer key. A team that clears this bar can do more than pick well from independent answers.</p>
+<figure>
+  <img src="https://huggingface.co/buckets/huggingface/training-swarms-blog-assets/resolve/part-2/evaluation-ladder.png" alt="Three levels of collective intelligence, from beating a single independent attempt to beating the vote and pass@n at the matched budget" width="100%">
+  <figcaption>The equal-budget evaluation ladder. <a href="https://huggingface.co/papers/2611.32606">He et al., Figure 2</a>.</figcaption>
+</figure>
+
+<p>For example, a team that generates as many tokens as six ordinary solo attempts faces maj@6 and pass@6. In our practical example below, Serial solo gets the whole team’s generation cap in one attempt. We calculate pass@4 from the four independent answers to see how often a correct answer was available.</p>
+<p>Select@4 is another way to use four independent attempts. A separate model call reads the four answers and chooses one. Pass@4 tells us how often a perfect selector could succeed on those same answers. The laptop experiment uses the independent vote. Select@4 is a useful baseline for future runs, especially when answers are too different to vote on.</p>
+<h2>
+	<a id="how-can-agents-communicate" href="#how-can-agents-communicate" rel="nofollow">
+		
+	</a>
+	<span>
+		How can agents communicate?
+	</span>
+</h2>
+<p>We’ll use HiddenBench to explore how four agents reach a decision. They all receive clues pointing to a plausible wrong answer, and each starts with different private evidence. In one evacuation-site problem, the shared-context protocol lets agents share facts with comments. One agent reports that three agents independently picked Lunar Base. Even the agent with all the facts follows that lead, and all four answer incorrectly. When fact forwarding is added, one agent passes along a clue about the cleared landing pads, and all four answer correctly in that run. <a href="https://huggingface.co/papers/2611.32606">He et al., Figure 6(b)</a></p>
+<p>The figure below shows the accuracy margin for each communication protocol. Each protocol faces its own pass@n reference because each spends a different number of completion tokens.</p>
+<figure>
+  <img src="https://huggingface.co/buckets/huggingface/training-swarms-blog-assets/resolve/part-2/hiddenbench-protocols.png" alt="HiddenBench accuracy margins over token-matched pass@n for debate and evidence-sharing protocols, with 95% intervals" width="75%">
+  <figcaption>HiddenBench communication protocols. <a href="https://huggingface.co/papers/2611.32606">He et al., Figure 5(b)</a>.</figcaption>
+</figure>
+
+<p>Across those decisions, the ordinary blackboard, where agents send messages, scored <strong>36.9%</strong>. That was enough to beat the independent vote. Several agents voting for the same decoy make a surprisingly easy opponent. In the fact-forwarding protocol, the agents were told the facts were split and asked to pass along their own evidence. They scored <strong>95.9%</strong>, about 31 percentage points above independent pass@n, while spending the equivalent of 6.2 independent attempts. The ordinary board spent 8.6. For another point of comparison, a single agent given <em>all</em> the facts at equal budget scored 94.2%.</p>
+<p><a href="https://huggingface.co/papers/2611.32606">Table 2</a>. HiddenBench results by communication protocol</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Protocol</th>
+<th>Accuracy</th>
+<th>n<sub>B</sub></th>
+<th>Margin</th>
+<th>Level</th>
+</tr>
+
+		</thead><tbody><tr>
+<td><em>Debate: members exchange answers and reasons</em></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Blackboard</td>
+<td>0.369</td>
+<td>8.6</td>
+<td>−0.331</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Debate, 2 rounds</td>
+<td>0.688</td>
+<td>8.8</td>
+<td>−0.015</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Debate, 3 rounds + hint</td>
+<td>0.841</td>
+<td>11.1</td>
+<td>+0.109</td>
+<td>3</td>
+</tr>
+<tr>
+<td><em>Evidence: members pass on their facts</em></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>Shared context</td>
+<td>0.881</td>
+<td>7.9</td>
+<td>+0.190</td>
+<td>3</td>
+</tr>
+<tr>
+<td>Fact forwarding</td>
+<td>0.959</td>
+<td>6.2</td>
+<td>+0.310</td>
+<td>3</td>
+</tr>
+<tr>
+<td>Shared context + forwarding</td>
+<td><strong>0.972</strong></td>
+<td>6.0</td>
+<td><strong>+0.328</strong></td>
+<td>3</td>
+</tr>
+<tr>
+<td><em>Full-information agent, equal budget</em></td>
+<td><em>0.942</em></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>A <strong>facts-only blackboard</strong> enforces the rule in software. An agent can copy a line of evidence to the shared board. If it adds its recommendation, the host rejects the post. An agent might still spend tokens arguing for Lunar Base in private. The board keeps that argument out of three other agents’ contexts, where each might spend more tokens following the same false lead.</p>
+<h2>
+	<a id="what-changes-when-one-agent-can-solve-the-problem" href="#what-changes-when-one-agent-can-solve-the-problem" rel="nofollow">
+		
+	</a>
+	<span>
+		What changes when one agent can solve the problem?
+	</span>
+</h2>
+<p>If you give multiple agents the same hard science question, the same clues are less helpful. In He et al.’s tests across six benchmarks where agents all saw the same information, debate, a shared blackboard and a coordinator agent all scored at or below the token-matched vote for Qwen3.5-9B.</p>
+<p>In DocSweep, every agent could open the same documents, but the facts needed for an answer were spread across more documents than one agent could read within its limit. The team assigned different documents to different readers, then combined their findings into one answer. It beat pass@n at a matched generation budget. In other words, the team answered more questions correctly than the independent runs could cover, even if we used the answer key to pick a correct response whenever any of those runs produced one. <a href="https://huggingface.co/papers/2611.32606">DocSweep results and setup, Section 5.2</a></p>
+<p>He et al. also trained a 9B model on turns from its own group conversations. After one generation, a solo agent scored the same. Yet on questions that both generations could solve alone, the trained team gained 17.7 percentage points when the facts were split. It got better at using the other agents.</p>
+<p>Accuracy is only half the decision if you’re waiting for an answer. In General Reasoning’s preliminary Avalon-M1 report, one agent tackling AIME 2026 was allowed to think for as many output tokens as an organisation with up to eight hires. Both reached <strong>96.7%</strong>. <a href="https://www.gr.inc/releases/avalon-m1" rel="nofollow">General Reasoning</a> estimates latency by replaying the run, accounting for tokens and tool time along the longest chain of dependent work.</p>
+<figure>
+  <img src="https://huggingface.co/buckets/huggingface/training-swarms-blog-assets/resolve/part-2/avalon-aime.png" alt="AIME 2026 accuracy versus derived latency for a single agent, extended thinking, and an organisation with up to eight hires" width="75%">
+  <figcaption>AIME 2026 in the preliminary Avalon-M1 release. <a href="https://www.gr.inc/avalonm1.pdf#page=21" rel="nofollow">General Reasoning, Figure 6</a>.</figcaption>
+</figure>
+
+<p>The ordinary Solo run finished in about five minutes with a lower score. Serial solo took about 32 minutes with the organisation’s token budget. The organisation reached the same score in about ten minutes. To see how much of that speedup comes from communication, we’d also compare with independent agents running in parallel and include the time needed to pick a result.</p>
+<p>We can ask two questions about the same swarm. Give each setup the same generation budget and see which produces better answers. Then give each setup the same deadline and see what quality it reaches. The second comparison also works for tasks scored on a scale. If we grade code by the fraction of tests it passes, we can compare how long Serial solo, Select@4, and Team@4 each take to reach the same score. For derived latency, count the longest chain of dependent work, including the final selection step.</p>
+<p>Even when every agent starts with the same information, they can discover different things as they work. If one agent tries a change and measures an improvement, the others can test it in their own solutions. A failed experiment can save teammates from repeating it. On tasks where we can score each submission automatically, we’d compare the best result from independent agents with the best result from several small teams, using the same number of agents and the same deadline. In short, this shows us whether sharing improves results at the same time.</p>
+<h2>
+	<a id="practical-swarm-on-a-laptop" href="#practical-swarm-on-a-laptop" rel="nofollow">
+		
+	</a>
+	<span>
+		Practical: Swarm on a laptop
+	</span>
+</h2>
+<p>To understand this properly, let’s run a small swarm on your laptop and evaluate it. You’ll use one local model to compare Serial solo, an independent vote, and Team@4 sharing clues before it votes. Start with one question, then inspect the clues the agents posted and see whether reading them changed the team’s answer.</p>
+<h3>
+	<a id="1-set-up-and-run-one-question" href="#1-set-up-and-run-one-question" rel="nofollow">
+		
+	</a>
+	<span>
+		1. Set up and run one question
+	</span>
+</h3>
+<p>Install uv and llama.cpp first. On macOS, use Homebrew.</p>
+<pre><code data-language="bash">brew install uv llama.cpp
+</code></pre>
+<p>On Linux, follow the <a href="https://docs.astral.sh/uv/getting-started/installation/" rel="nofollow">uv installation guide</a> and the <a href="https://github.com/ggml-org/llama.cpp/blob/master/docs/install.md" rel="nofollow">llama.cpp installation guide</a>. On Windows, follow the uv guide and install llama.cpp with Winget. See the <a href="https://github.com/ggml-org/llama.cpp/blob/master/docs/install.md#winget-windows" rel="nofollow">llama.cpp Windows installation guide</a>. Open a new terminal and make sure <code>uv</code> and <code>llama-server</code> are on your PATH. The exercise calls <code>llama-server</code> directly to start the local model.</p>
+<pre><code data-language="powershell">winget install llama.cpp
+</code></pre>
+<p>Install the Hugging Face CLI, then pull the scripts and recorded results from the <a href="https://huggingface.co/buckets/burtenshaw/training-swarms">public Hugging Face bucket</a>. You can download them without signing in. These commands work in a terminal on macOS, Linux, or Windows PowerShell.</p>
+<pre><code data-language="bash">uv tool install --upgrade huggingface_hub
+hf buckets sync hf://buckets/burtenshaw/training-swarms/part-02 ./swarm-evaluation
+cd swarm-evaluation
+</code></pre>
+<p>Run the quick check. On first use it downloads the pinned 2.50 GB model and benchmark. The script starts a local model server and shuts it down when the run finishes.</p>
+<pre><code data-language="bash">uv run exercise.py --quick
+</code></pre>
+<p>The script runs one development question twice at a 64-token cap, once with split clues and once with shared clues. The terminal prints the results. Look for <code>swarm-results/dev/summary.json</code> for scores and <code>swarm-results/dev/records.jsonl</code> for the clues and answers.</p>
+<h3>
+	<a id="2-inspect-what-the-agents-shared" href="#2-inspect-what-the-agents-shared" rel="nofollow">
+		
+	</a>
+	<span>
+		2. Inspect what the agents shared
+	</span>
+</h3>
+<p>From the exercise folder, run <code>messageboard.py</code> to print the shared clues, individual answers, and final votes for both cases.</p>
+<pre><code data-language="bash">uv run messageboard.py
+</code></pre>
+<p>Start with the independent vote. If it picked the wrong answer but one of its four agents got it right, <code>pass@4</code> is <code>True</code>. Then compare <code>swarm</code> with <code>hidden_board</code>. Both spend tokens choosing clues to post, but only <code>swarm</code> gets to read the board before voting. Did reading the board change the answer?</p>
+<h3>
+	<a id="3-run-the-full-60-questions" href="#3-run-the-full-60-questions" rel="nofollow">
+		
+	</a>
+	<span>
+		3. Run the full 60 questions
+	</span>
+</h3>
+<p>To run both budgets on all 60 held-out questions, drop the flag. This took about 40 minutes on our 64 GB M3 Max, excluding the initial download.</p>
+<pre><code data-language="bash">uv run exercise.py
+</code></pre>
+<p>To explore our saved responses without loading a model, regrade the copy you pulled from the bucket.</p>
+<pre><code data-language="bash">python3 summarize.py results/heldout --output replay.json
+</code></pre>
+<h3>
+	<a id="4-recreate-the-figures" href="#4-recreate-the-figures" rel="nofollow">
+		
+	</a>
+	<span>
+		4. Recreate the figures
+	</span>
+</h3>
+<p>From the exercise folder, run the <a href="https://huggingface.co/buckets/burtenshaw/training-swarms/resolve/part-02/generate_figures.py">figure script</a> to draw the score heatmap and paired-interval plot from the saved results. Both PNGs are written to <code>figures/</code>.</p>
+<pre><code data-language="bash">uv run generate_figures.py
+</code></pre>
+<p>To plot your own run, use <code>uv run generate_figures.py --summary swarm-results/heldout/summary.json</code>.</p>
+<h3>
+	<a id="how-the-comparison-works" href="#how-the-comparison-works" rel="nofollow">
+		
+	</a>
+	<span>
+		How the comparison works
+	</span>
+</h3>
+<p>We used one four-bit <a href="https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/tree/a06e946bb6b655725eafa393f4a9745d460374c9">Qwen3-4B-Instruct-2507</a> model. Each agent had its own context. We reserved HiddenBench questions 1–5 for development and used the remaining 60 as paired tests. Every system saw the same shuffled answer choices on the same question. The host kept the answer key for grading.</p>
+<p>Serial solo uses one agent with the full token cap. With split evidence, it saw the shared clues and the private clues assigned to one seat, rotating seats across questions. Each member of a four-agent setup saw the clues for its own seat. With shared evidence, Serial solo saw every clue at once, as did each of the four agents. We ran both versions with 64- and 128-token caps. The four-agent setups divided the cap equally.</p>
+<p>Each solver could think privately before choosing a letter. In the communicating team, agents had to decide which fact to forward. Each agent had up to four generated tokens to name a clue it could see, or pass. The host copied the original text to the board, dropped duplicates and rejected anything outside that agent’s packet. Each agent then spent its remaining allowance thinking and voting. A seeded tie rule was identical across teams.</p>
+<p>We also ran a <strong>hidden-board control</strong>. We took the very same forwarding decisions, charged their tokens, and let each agent remember what it had tried to send. We hid the delivered board and ran the private reasoning and voted again. Comparing these two teams tests what a teammate gained by <em>reading</em> the messages. Comparing the visible board with the independent vote tests whether the whole exchange was worth its cost.</p>
+<h3>
+	<a id="what-did-communication-achieve" href="#what-did-communication-achieve" rel="nofollow">
+		
+	</a>
+	<span>
+		What did communication achieve?
+	</span>
+</h3>
+<p>Each entry is the number of questions solved out of the same 60. The chart labels Serial solo as Solo. Pass@4 gives the independent team credit if any member chose the correct answer. All 7,200 model calls completed, and all 3,120 final answers were valid choices.</p>
+
+
+<p>With <strong>split evidence</strong>, the visible board beat the vote by 10 questions at the larger cap. It recovered 15 that the vote missed and lost five that the vote got right. That’s a gain of 16.7 percentage points, with a paired 95% interval from +3.3 to +30.0. This shows that agents were more likely to incorporate correct information and disregard misleading clues.</p>
+<p>With <strong>shared evidence</strong>, every board delivered zero new facts. Yet the team solved 29 questions at either cap, 11 more than the independent vote. At the 128-token cap, Serial solo saw every clue and solved 24 questions. The board’s gain over the independent vote was 18.3 points (paired 95% interval +6.7 to +30.0). Hiding the board reduced the score from 29 to 17. This reveals that agents were also likely to update their context based on facts.</p>
+
+
+<p>The visible board tied independent pass@4 on split facts at the larger cap (22 each) and exceeded it on shared facts (29 versus 21). With split clues, forwarding could supply an agent with new information. With shared clues, it could draw the agent’s attention back to a fact it already had.</p>
+<p>The laptop run used the same model weights throughout. To test whether a team can learn to coordinate, we’d run Team@4 before and after fine-tuning on successful traces from its own conversations. Then we’d compare it with a checkpoint trained on solo traces from the same tasks. That would help us tell whether training on team experience improves how the agents work together.</p>
+<h2>
+	<a id="conclusion" href="#conclusion" rel="nofollow">
+		
+	</a>
+	<span>
+		Conclusion
+	</span>
+</h2>
+<p>On HiddenBench, a facts-only board helped four agents beat independent voting at the same generation cap, even when everyone started with the same clues. Sharing can bring in a missing fact or bring an overlooked clue back into focus. Next, we’d test whether training on successful team conversations improves coordination on new tasks.</p>
+</div></div>

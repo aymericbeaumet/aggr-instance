@@ -1,1 +1,84 @@
-<p><a href="https://lobste.rs/s/bgxpyc/x86_64_levels_do_not_match_hardware">Comments</a></p>
+<div id="readability-page-1" class="page"><div>
+		<p>9 December 2026 · 5 min</p>
+<p>When you compile code for x86-64 processors, you must decide which instructions the compiler may use. If you target the oldest x86-64 processors, your binary runs everywhere, but it cannot use most of what recent processors offer. If you target a recent processor, your binary may crash on an older machine.</p>
+<p>In 2020, AMD, Intel, Red Hat and SUSE agreed on four <em>microarchitecture levels</em>. They are part of the x86-64 psABI, and both GCC and LLVM accept them as <code>-march=x86-64-v2</code>, <code>-march=x86-64-v3</code> and so forth.</p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Main additions</th>
+<th>Roughly</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v1</td>
+<td>SSE, SSE2, CMOV</td>
+<td>the first x86-64 processors (2003)</td>
+</tr>
+<tr>
+<td>v2</td>
+<td>SSE3, SSSE3, SSE4.1, SSE4.2, POPCNT, CMPXCHG16B</td>
+<td>Intel Nehalem (2008)</td>
+</tr>
+<tr>
+<td>v3</td>
+<td>AVX, AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE, F16C</td>
+<td>Intel Haswell (2013)</td>
+</tr>
+<tr>
+<td>v4</td>
+<td>AVX-512 F, BW, CD, DQ, VL</td>
+<td>Intel Skylake-X (2017)</td>
+</tr>
+</tbody>
+</table>
+<p>The idea is sound. Instead of saying “this binary needs AVX2, BMI2, FMA and LZCNT”, a Linux distribution can say “this binary needs v3”. Red Hat Enterprise Linux 10 requires v3, for example.</p>
+<p>Unfortunately, the levels are wrong. They do not match the hardware that people actually own.</p>
+<p>Take v3. It describes Haswell. But Haswell supports the carry-less multiplication instruction (PCLMULQDQ) and the AES instructions. In fact, Intel added both with Westmere, in 2010, three years before Haswell. AMD has had them since Bulldozer. I am not aware of a v3 processor shipped without carry-less multiplication. AES was left off a few mobile parts, such as the Core i3-4000M, which still has carry-less multiplication.</p>
+<p>Yet v3 does not include them. If you compile with <code>-march=x86-64-v3</code>, the compiler will not emit <code>pclmulqdq</code> or <code>aesenc</code>, and your code cannot use the corresponding intrinsics without extra flags.</p>
+<p>Why should you care? Carry-less multiplication is not just for cryptography. In the simdjson library, we use it to find which characters are inside a string: a prefix XOR over a 64-bit mask is a single carry-less multiplication by all ones. It is also how fast CRC32 computations are done. Without it, a “Haswell” binary must fall back on slower code on every machine that has the instruction.</p>
+<p>So v3 is not Haswell. It is a processor that never existed.</p>
+<p>The v4 level is worse. It is defined by the first AVX-512 subsets: F, BW, CD, DQ and VL. That is what the Skylake-X and Skylake-SP processors offered in 2017, along with their successors, Cascade Lake and Cooper Lake.</p>
+<p>These processors have a known problem. When they run heavy 512-bit instructions, the core lowers its clock frequency, and it stays at the lower frequency for some time after the 512-bit code is done. If only a small part of your program uses AVX-512, you may make the rest of the program slower. The compiler writers know it: when you tune for <code>skylake-avx512</code>, both GCC and LLVM prefer 256-bit vectors by default.</p>
+<p>Later processors fixed this. On Ice Lake and later Intel processors, the frequency penalty is small. On AMD Zen 4 and Zen 5, there is none to speak of. These later processors also brought the instructions that make AVX-512 useful: VBMI and VBMI2 (byte permutations, compress and expand on bytes and words), BITALG, VPOPCNTDQ, IFMA, VNNI, GFNI, VAES and VPCLMULQDQ.</p>
+<p>So the v4 level includes the early processors where you may not want to use AVX-512, and it leaves out the instructions that make AVX-512 worth using. In simdjson, our AVX-512 kernel (<code>icelake</code>) requires VBMI2. We do not run it on Skylake-X: on those processors, we use our AVX2 kernel (<code>haswell</code>). simdjson compiled for v4 gains nothing from it.</p>
+<p>I propose to fix the levels by adding what the real processors have. I call them v2+, v3+ and v4+.</p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Definition</th>
+<th>Flags</th>
+<th>processors</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v2+</td>
+<td>v2 + PCLMUL + AES</td>
+<td><code>-march=x86-64-v2 -mpclmul -maes</code></td>
+<td>Intel Westmere (2010)</td>
+</tr>
+<tr>
+<td>v3+</td>
+<td>v3 + PCLMUL + AES</td>
+<td><code>-march=x86-64-v3 -mpclmul -maes</code></td>
+<td>Intel Haswell (2013)</td>
+</tr>
+<tr>
+<td>v4+</td>
+<td>v4 + VBMI, VBMI2, BITALG, VPOPCNTDQ, VNNI, IFMA, GFNI, VAES, VPCLMULQDQ</td>
+<td><code>-march=x86-64-v4 -mavx512vbmi -mavx512vbmi2 -mavx512bitalg -mavx512vpopcntdq -mavx512vnni -mavx512ifma -mgfni -mvaes -mvpclmulqdq -mpclmul -maes</code></td>
+<td>Intel Ice Lake (2019)</td>
+</tr>
+</tbody>
+</table>
+<p>What do you lose?</p>
+<ul>
+<li>With v2+, you leave out Nehalem and a few low-end Pentium and Celeron parts that had AES disabled. These are old machines.</li>
+<li>With v3+, you leave out those few mobile parts.</li>
+<li>With v4+, you leave out Skylake-X, Cascade Lake and Cooper Lake. Those processors can still run your v3+ binary at full speed, and possibly faster than they would run AVX-512 code.</li>
+</ul>
+<p>What do you get? With v4+, you target Ice Lake, Tiger Lake, Rocket Lake, Sapphire Rapids, Emerald Rapids, Granite Rapids, and AMD Zen 4 and Zen 5. That is most of the AVX-512 hardware sold today, and all of the AVX-512 hardware where AVX-512 is clearly a win.</p>
+	</div></div>
