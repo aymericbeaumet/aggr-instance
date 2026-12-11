@@ -1,0 +1,132 @@
+<div id="readability-page-1" class="page"><div>
+      
+      <main id="main-content">
+        
+  
+    <nav aria-label="Primary">
+    <a href="https://zml.ai/">ZML - Model to Metal</a>
+    <ul>
+        <li><a href="https://zml.ai/posts/">Blog</a></li>
+        <li><a href="https://zml.ai/llmd/">LLMD</a></li>
+        <li>
+            <a href="https://github.com/zml/zml" target="_blank" rel="noopener">
+                
+                GitHub <span data-github-stars="zml/zml">3.5K</span>
+            </a>
+        </li>
+        <li>
+            <a href="https://github.com/zml/zml/tree/master/docs" target="_blank" rel="noopener">Docs</a>
+        </li>
+        <li>
+            <a href="https://discord.com/invite/puhdWt8gzZ" target="_blank" rel="noopener">Discord</a>
+        </li>
+        <li>hello@zml.ai</li>
+    </ul>
+</nav>
+
+  
+  <article>
+    <div>
+      
+        <a href="https://zml.ai/posts/" aria-label="Back to posts">
+          
+          <span>Back to posts</span>
+        </a>
+      
+
+      <header>
+        <p>Article</p>
+        
+        
+          <p>Faster Qwen4 on Metal, a chat UI in your browser, and a ton of bugfixes.</p>
+        
+        
+          <p><span>December 10, 2026</span>
+            
+            
+              <span>inference / serving / Metal / Intel / NVIDIA / AMD / TPU</span></p>
+        
+      </header>
+
+      <div>
+        <p>We are pleased to announce the release of <code>zml/llmd 2026.12.1</code>. This week brings faster decode across all platforms but
+notably on Apple silicon. A big focus was on reliability, with fixes for expert routing, kernel selection, and Gated DeltaNet.
+We also added support for a built-in chat UI.</p>
+
+<p>The zml/zml backend now uses Metal 4 and automatically selects dedicated kernels for the M5 GPU’s Neural Accelerators (NAX).
+These kernels accelerate matrix multiplication during prompt processing, grouped-query decode, and mixture-of-experts
+computation. On M1 through M4, zml/zml still selects kernels that use SIMD-group matrix instructions. The same llmd command
+works across generations.</p>
+
+<p>Last week, <a href="https://zml.ai/posts/llmd-2026.12.0/#qwen4-35b-a3b">we brought Qwen4-35B-A3B to zml/llmd</a>. This week, that work on the Metal backend makes Qwen4 faster.</p>
+<p><strong>Benchmark methodology:</strong> We benchmark the official checkpoint as released, without custom quantization, and report single-token decode speed with multi-token prediction (MTP) off. With MTP on, Qwen4 can accept several draft tokens per step. How many it accepts depends on the prompt, so selecting prompts with unusually predictable continuations can inflate the reported tok/s. We avoid that kind of prompt selection.</p>
+<figure>
+  <figcaption>Qwen/Qwen4-35B-A3B-FP8, decode tok/s, mtp=off, Apple Metal, more is better <span>(tok/s)</span></figcaption>
+  
+</figure><h2 id="faster-inference-on-intel-gpus">Faster inference on Intel GPUs</h2>
+<p>Intel GPUs get a boost this week. If you’re running a quantized model on Intel Arc, llmd can now do more of the work
+with the weights in their compact form. That means less time moving weights around and more time generating tokens.
+For instance, on an Arc Pro B70, FP8 layers run up to <strong>2.4× faster</strong>.</p>
+<p>Larger mixture-of-experts models benefit too, with dedicated Intel kernels and smoother communication across GPUs.</p>
+<h2 id="embedded-chat-ui">Embedded chat UI</h2>
+<p>llmd includes a browser-based debug UI. It’s handy for a quick check after loading a model. Open
+<code>http://localhost:8000/ui</code> and send a prompt directly to the server. While the model answers, you can watch
+<code>/ui/metrics</code> in a second tab. If you’re investigating cache usage, open <code>/ui/page_manager</code> to inspect
+the cache pages and capture a diagnostic snapshot.</p>
+<h2 id="codex-cli-and-claude-code">Codex CLI and Claude Code</h2>
+<p>Last week’s release added the Responses and Messages endpoints. This week, we added support for more of the requests
+these two clients send during a coding session.</p>
+<ul>
+<li><strong>Codex CLI</strong> can send namespaced tools, multiple system messages, and requests to turn off parallel tool calls.
+Use <code>web_search=disabled</code> and <code>model_reasoning_effort=none</code> when pointing Codex at llmd.</li>
+<li><strong>Claude Code</strong> can defer loading tools through the Anthropic Messages endpoint. Run it with the default permission mode.</li>
+</ul>
+<p>Responses, Anthropic Messages, and Ollama clients can now receive model reasoning through their respective APIs. For Qwen4, setting <code>reasoning_effort</code> to <code>off</code> disables thinking in the chat template. Qwen4 also reports speculative decoding metrics, so you can see how often its drafts are accepted.</p>
+<h2 id="model-and-backend-updates">Model and backend updates</h2>
+<ul>
+<li>Mistral Large 4 now loads NVFP4 checkpoints. ZML also enables its Triton NVFP4 expert kernel on NVIDIA SM89 GPUs.</li>
+<li>On AMD, fixes to expert routing and kernel selection address cases where the Fly backend dispatched the wrong computation.</li>
+<li>Amazon Ergo uses model-specific compiler flags. At batch size one, the development benchmark gained 20 tok/s.</li>
+<li>You can set <code>--kv-cache-dtype</code> and <code>--gdn-state-dtype</code> independently to choose the precision of the attention cache and Gated DeltaNet recurrent state. The TPU Gated DeltaNet kernels were also reworked, with fixes for nonfinite decay values and padding.</li>
+<li>For quantized expert models, Triton supports more activation functions in the fused MXFP4 path and normalization after each expert’s down-projection. The portable implementation now rounds each route before weighting it and constructs exact power-of-two scales.</li>
+</ul>
+<h2 id="reliability-improvements">Reliability improvements</h2>
+<p>A lot of this week’s work went into reliability. We fixed bugs across zml/llmd and zml/zml and spent time on the cases that
+only show up when a server has been busy for a while. That groundwork makes this release more dependable and gives
+us a stronger base for the models and backends to come.</p>
+<h2 id="try-it-today">Try it today</h2>
+<p><strong>NVIDIA</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --shm-size=256GB --gpus=all -e HF_TOKEN -it zmlai/llmd:cuda \
+    --model=hf://Qwen/Qwen4-35B-A3B-FP8 --engram-offload \
+    --speculative-drafter-model=native
+</code></pre></div><p><strong>AMD</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --shm-size=256GB --device=/dev/kfd --device=/dev/dri -e HF_TOKEN -it \
+    zmlai/llmd:rocm \
+    --model=hf://Qwen/Qwen4-35B-A3B-FP8 --engram-offload \
+    --speculative-drafter-model=native
+</code></pre></div><p><strong>Intel</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --device=/dev/dri -e HF_TOKEN -it zmlai/llmd:oneapi \
+    --model=hf://Qwen/Qwen4-35B-A3B-FP8 --engram-offload \
+    --speculative-drafter-model=native
+</code></pre></div><p><strong>Google TPU</strong></p>
+<div><pre><code data-language="bash">docker run --net=host --privileged -e HF_TOKEN -it zmlai/llmd:tpu \
+    --model=hf://Qwen/Qwen3.8-27B
+</code></pre></div><p><strong>Apple Metal</strong></p>
+<div><pre><code data-language="bash">brew install zml/zml/llmd
+llmd --model=hf://Qwen/Qwen4-35B-A3B-FP8 --speculative-drafter-model=native
+</code></pre></div>
+      </div>
+
+      
+        
+      
+    </div>
+  </article>
+  
+    
+
+  
+
+      </main>
+      
+    </div></div>

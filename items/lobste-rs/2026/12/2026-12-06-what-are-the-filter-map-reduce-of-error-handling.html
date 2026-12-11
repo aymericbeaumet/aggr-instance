@@ -1,0 +1,199 @@
+<div id="readability-page-1" class="page"><div><h2 id="the-ladder-of-intent">The Ladder of Intent</h2>
+<p><strong>Assembly</strong> consists of direct instructions to CPU. The code says <strong>exactly what happens</strong> and nothing about what you are trying to achieve. Command is a command, a <code>JMP</code> is a jump. Only reading the code around  the jump and the landing location, and also in between, gives you a clue about the intent of the jump.</p>
+<p>If we climb our ladder higher, to <strong>C language</strong>, which is <em>very</em> low level by today’s standards, it starts to discern small amounts of intent. Jump is not just a jump, it can be an <code>if</code>, a <code>for</code> loop or a <code>function</code>. Variables and blocks of code (functions) get names. I think the whole story about <code>GOTO</code> considered harmful is about the absolute lack of intent.</p>
+<p>Let’s climb higher again, to <strong>Python</strong>. Python is a much higher level language than C. It achieves this mainly by offering “looseness” (dynamic typing) and higher level / heterogeneous data structures. But it still has <code>if</code>, <code>while</code>, <code>for</code> loops, like C had. It worked on ergonomics a lot, maybe less on intent.</p>
+<p>It seems our ladder is in reality a tree, and we swing to a parallel <strong>FP</strong> branch. Here, the <strong>what</strong> of <code>for</code>, <code>while</code> and <code>until</code> is replaced by the <strong>why</strong> of <code>map</code>, <code>filter</code> and <code>reduce</code>. These languages are less loose (more static) than Python, but in another way also more high level because they moved the <strong>intent</strong> needle forward.</p>
+<p>Even an ergonomic <code>for</code> loop is just a loop, and like in Assembly, you have to read the code inside it, and perhaps around it, to discern the <em>what and why</em>. <code>filter</code>, <code>map</code> and <code>reduce</code> signal the intent much better.</p>
+<h2 id="i-sit-here-thinking-about-failure">I sit here thinking about failure</h2>
+<p>I’m a practical man, solving real-world problems, and in the real world, things <strong>fail</strong> with a greater than zero probability. <a href="https://ryelang.org">Rye language</a> that I’m building is big on moving even closer to human, being even more high-level. That means it tries to make intent visible across all core mechanisms, and failure handling is a big one.</p>
+<p><img loading="lazy" src="https://ryelang.org/blog/posts/images/intent_intent_intent.jpg" alt="Intent, Intent, Inten…">
+</p>
+<p>But in general, failure handling remained  at the level of an ergonomic <code>for</code> loop. Intent is not signaled, it has to be discerned by reading the code.</p>
+<p>And just like <code>map</code>,  <code>filter</code> and <code>reduce</code> solve a lot of data transformation boilerplate, there should be a set of high-intent signaling primitives for handling failure.</p>
+<p>Below is what I, somewhat organically over several years, came up with. Feedback and outside perspective would be beneficial at this point, hence this blogpost …</p>
+<blockquote>
+<p>Three patterns we will look at: add context to failure and pass up, create failure and pass up, recover and continue</p>
+</blockquote>
+<h2 id="precursor-two-rye-specifics">Precursor: two Rye specifics</h2>
+<p>Code below might seem odd to you. But it could be odd just because you don’t yet know about the concepts it uses.</p>
+<p>First is <strong>pipe-words</strong>, which look like this <code>|print</code>. It means that if we write function name as a pipe-word, the function, in this case <code>print</code>, takes the first argument from the left.</p>
+<div><pre><code data-language="clojure">; these two do the same
+print "Hello!"
+"Hello!" |print                                    ; both print Hello!
+; And these two
+head "butterfly" 6
+"butterfly" |head 6                                ; both result in "butter"
+; you can string them together
+upper "butterfly" |tail 3 |concat "!" |print       ; prints FLY!
+</code></pre></div><p>Second: Most languages return from a function using something like <code>return</code> keyword. Rye has no keywords and uses implicit return. But it does have a <code>return</code> <strong>function</strong>.</p>
+<p>So it can have other functions that <em>do the returning</em>. We call them <strong>returning functions</strong>. Since it’s a very specific behaviour these functions all start with <code>^</code>, so they are very noticable in code.</p>
+<p>A common pattern of <em>return early</em> in Go:</p>
+<div><pre><code data-language="go">if role == 'admin' {
+	return "go away"
+}
+</code></pre></div><p>can in Rye look like this.</p>
+<div><pre><code data-language="clojure">^if role = 'admin' { "go away" }
+</code></pre></div><p>That itself doesn’t seem worth adding a new concept to a language. But returning functions do make their worth with Error handling.</p>
+<h2 id="check-wrap-and-return">Check, wrap and return</h2>
+<p><em>we will look at this pattern for majority of the remaining article</em></p>
+<p>The <strong>most useful</strong> pattern of error handling in Rye is simply called <code>^check</code>. It’s a function that accepts two arguments: first, a value it checks and second, content for potential failure construction</p>
+<blockquote>
+<p>Failure object in Rye can be constructed with a string (message), but also integer (status code), word (type), a parent failure or a combination of these.</p>
+</blockquote>
+<p>So it works like this. If the first argument is a failure, it wraps that failure with a new failure it constructs from the second argument and <strong>returns that to caller</strong> (returns from current function). If not, it just passes the first argument forward.</p>
+<div><pre><code data-language="clojure">integer port-str
+|^check "couldn't parse port"
+|print
+</code></pre></div><p>In Go this would be:</p>
+<div><pre><code data-language="go">port, err := strconv.Atoi(portStr)
+if err != nil {
+	return 0, fmt.Errorf("parse port: %w", err)
+}
+fmt.Println(port)
+</code></pre></div><p>Please note, that both code snippets are to be <strong>inside a function</strong>, they both return to caller / exit the function in case of a failure, otherwise continue.</p>
+<p>If <code>port-str</code> is <code>"8080"</code> code just prints <code>8080</code>. And if it is for example <code>"80XY"</code> Rye exits, returns to caller
+with the following two level failure:</p>
+<pre><code>Error: couldn't parse port 
+  Error: integer: strconv.Atoi: parsing "80XY": invalid syntax 
+</code></pre><blockquote>
+<p>So why do I say this is the <strong>most composable pattern</strong> and why a <strong>returning function</strong>? Because we are in most cases in a function that doesn’t really
+have the authority to decide what to do about the failure it observed. So the best thing to do is often to
+translate (wrap) the failure into a higher level (the level of the function) failure and return that. <strong>TLDR:</strong> Do you want your tire
+sensor failing have the ability to shut down your whole car while cruising down the highway?</p>
+</blockquote>
+<p>We now looked at the <em>check and wrap</em> part, but to see the <strong>return</strong> part we should show this in a chain of functions that really do <em>some returning</em>.</p>
+<div><pre><code data-language="clojure">get-json: fn { file } {
+  .Read
+  |^check "Couldn't read JSON file" 
+  |parse-json 
+  |^check "File contains invalid JSON"
+}
+
+get-name: does {
+  get-json %user.json
+  |^check "Problem loading user data"
+  |-&gt; "name"
+  |^check "Missing name field in user data"
+}
+
+hello-name: does {
+  get-name
+  |^check "Couldn't get name to say hello to"
+  |printv "Hello {}!"
+}
+
+hello-name
+</code></pre></div><p>Let’s test few scenarios now and see what we get:</p>
+<ol>
+<li>user file is there but you don’t have permissions to read it</li>
+</ol>
+<pre><code>Error: Couldn't get name to say hello to 
+  Error: Problem loading user data 
+    Error: Couldn't read JSON file 
+      Error: file-uri//Read: open user.json: permission denied 
+</code></pre><ol start="2">
+<li>file is there and readable, but it contains malformed JSON</li>
+</ol>
+<pre><code>Error: Couldn't get name to say hello to 
+  Error: Problem loading user data 
+    Error: File contains invalid JSON 
+      Error: parse-json: Failed to parse JSON: invalid character 'x' after object key:value pair
+</code></pre><ol start="3">
+<li>user data is readable, is valid JSON, but doesn’t contain name field</li>
+</ol>
+<pre><code>Error: Couldn't get name to say hello to 
+  Error: Missing name field in user data 
+    Error: Key 'name' not found in dict
+</code></pre><ol start="4">
+<li>user data is readable, valid JSON and contains <code>"Jason"</code> in <code>name</code> field</li>
+</ol>
+<pre><code>Hello Jason!
+</code></pre><p>We mentioned that <code>check</code> does the <strong>translation</strong> of Failure from a lower (computer) to a higher (function appropriate) level (towards the user level).
+And returns to the caller.</p>
+<p>With this in mind, let’s analyze the <strong>Scenario 1</strong>.</p>
+<ul>
+<li><code>get-json</code> knows it should get JSON from a file. It doesn’t know or care what the JSON’s role is. It reads the file and parses JSON. If it can’t do that it fails with information on the task that wraps the lower level failure, which holds more technical information (a filename, error type or concrete JSON parsing error)</li>
+<li><code>get-name</code> knows it’s using <code>get-json</code> on a JSON file to get information from which it extracts the <code>name</code> field. Again if it fails it reports it wrapping the lower failures, not losing any information, but also not assuming below or above its level.</li>
+<li><code>hello-name</code> knows that it needs a name and why, adds final context</li>
+</ul>
+<h2 id="ensure-or-return-with-failure">Ensure, or return with failure</h2>
+<p>The next construct is simpler, and doesn’t react to failure, but in fact creates a failure and returns to the caller.
+<code>^ensure</code> function accepts a boolean, fails and returns to caller if the value is false.</p>
+<p>Rye example:</p>
+<div><pre><code data-language="clojure">user-age &gt; 0 |^ensure "age must be positive"
+</code></pre></div><p>Similar in Go:</p>
+<div><pre><code data-language="go">if userAge &lt;= 0 {
+    return fmt.Errorf("age must be positive")
+}
+</code></pre></div><p>It’s a simple but useful function that ties nicely with other failure handling. It also has a variation that fits Rye’s left to right flows:</p>
+<div><pre><code data-language="clojure">Request http://example.com 'GET "" |Call 
+|^ensure\with { .Status? = 200 } "request failed" 
+|Read-body |html-&gt;markdown
+</code></pre></div><h2 id="fix-a-failure-continue">Fix a failure, continue</h2>
+<p>The third pattern, also a nice, simple one, is a <code>fix</code> function. This one is non-returning although returning variant also exists.</p>
+<div><pre><code data-language="clojure">1 / 0 |fix { 0 }                           ; results in zero
+{ } |avg |fix { 50 }                       ; avg doesn't decide what to do when 
+                                           ; there is no data to avg, fix can
+D{ score: 230 } -&gt; "name" |fix { "Anon" }  ; BTW: Rye has no null (no third state)
+                                           ; only success or failure
+                                           ; which we can (in fact must) fix :)
+</code></pre></div><p>Or a little more <em>involved</em> example</p>
+<div><pre><code data-language="clojure">config: load-config "app.yml" |fix { default-config }
+</code></pre></div><p>which would in Go be:</p>
+<div><pre><code data-language="go">config, err := loadConfig("app.yml")
+if err != nil {
+    config = defaultConfig()
+}
+</code></pre></div><p>Sometimes you want to fix based on type of error, so there are <code>fix\either</code> and <code>fix\switch</code> for example, but the pattern is similar.</p>
+<h2 id="putting-these-together">Putting these together</h2>
+<p>We use our example from above, but now our script also <strong>ensures</strong> that the name field is not empty. And if anything goes wrong with getting the name, we can <strong>fix</strong> it, instead of failing. We log the error and say hello to Anonymous.</p>
+<div><pre><code data-language="clojure">get-json: fn { file } {
+  .Read
+  |^check "Couldn't read JSON file" 
+  |parse-json 
+  |^check "File contains invalid JSON"
+}
+
+get-name: does {
+  get-json %user.json
+  |^check "Problem loading user data"
+  |-&gt; "name"
+  |^check "Missing name field in user data"
+  |^ensure\with { .is-empty .not } "Name is empty"
+}
+
+hello-name: does {
+  get-name
+  |fix { .log/failure , "Anonymous" }
+  |printv "Hello {}!"
+}
+
+log: context {
+  failure: fn1 { .fmt-fail |Append* %my.log }
+  fmt-fail: fn { e } { join map [ now n e n ] ?string }
+  n: "\n"
+}
+
+hello-name
+</code></pre></div><p>If you will want to know what’s up with the <code>context</code>, dots, stars and question marks, you will just have to <a href="https://ryelang.org/meet_rye/">Meet Rye</a> :)</p>
+<h2 id="outro">Outro</h2>
+<p>I’m not trying to introduce a new error-handling mechanism or compare the existing ones. Exceptions, Result types, errors as values have been discussed elsewhere. I’m interested is what could be
+a base vocabulary that expresses what we <strong>intend</strong> to do around failure. So my vocab became:</p>
+<ul>
+<li><strong>^check</strong> “not my call, I check for failure, add context and pass it up.”</li>
+<li><strong>^ensure</strong> “ensure a condition, if needed create a failure and pass it up.”</li>
+<li><strong>fix</strong> “this is my call, I recover from failure and continue the code”</li>
+</ul>
+<p>So what do you think? The list is not exhaustive like we can’t <em>reduce</em> everything to map, filter and, well, <em>reduce</em>; but words usually solved me a great deal of needs in a nice, composable and high-intent way. Does this make sense to you? Do you see different patterns, perhaps propose different vocabulary? Feedback welcome.</p>
+<p>I will post this on Lobste.rs for one, otherwise visit <a href="https://discord.gg/J8FBrCSqve">Homoiconic Discord</a> for further discussion.</p>
+<hr>
+<p>Further discussion:</p>
+<ul>
+<li><a href="https://lobste.rs/s/s0vewy/what_are_filter_map_reduce_error_handling">Lobste.rs thread</a> <em>&gt;14 comments</em></li>
+<li><a href="https://www.reddit.com/r/ProgrammingLanguages/comments/1yf08dv/comment/19ts0ucb7f19h/?screen_view_count=2">r/ProgrammingLanguages</a> <em>&gt;16 comments</em></li>
+<li><a href="https://news.ycombinator.com/item?id=50790070">HN</a> <em>few</em></li>
+<li><a href="https://www.reddit.com/r/programming/comments/1yexiim/blogpost_what_are_the_filter_map_reduce_of_error/">r/programming</a> <em>few</em></li>
+</ul>
+
+
+  </div></div>

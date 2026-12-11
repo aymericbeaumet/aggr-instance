@@ -1,0 +1,96 @@
+<div id="readability-page-1" class="page"><div><p>I have lived in Emacs for years. Lately GNU Emacs could not keep up,
+and I was spending more time in T3 Code (a multi-agent coding UI) than
+in Emacs. I almost ported my workflow into T3. Instead I built
+<strong>Romacs</strong>: a Rust Emacs Lisp machine meant to do <em>everything</em> from one
+programmable environment: code, web browsing, PDFs, mail, terminals,
+notes, and agent orchestration.</p><figure><img loading="lazy" src="https://thanosapollo.org/images/romacs-intro-01.png" alt="Figure 1: One Romacs frame: an embedded CEF browser (YouTube with built-in adblock) beside the GPU-rendered *Romacs* landing screen."><figcaption><p><span>Figure 1: </span>One Romacs frame: an embedded CEF browser (YouTube with built-in adblock) beside the GPU-rendered <code>*Romacs*</code> landing screen.</p></figcaption></figure><h2 id="why-gnu-emacs-could-not-carry-it">Why GNU Emacs could not carry it</h2><p>James Gosling’s 1981
+<a href="https://donhopkins.com/home/archive/emacs/p123-gosling.pdf">A Redisplay Algorithm</a>
+used dynamic programming to save bytes over serial terminals. GNU
+Emacs kept that lineage in 1985 with glyph-matrix redisplay and
+stacked modern UI on top, while keeping redisplay, GC, syntax
+scanning, and Lisp eval locked to one thread.</p><p>As Monnier and Sperber show in
+<a href="https://dl.acm.org/doi/10.1145/3386324">Evolution of Emacs Lisp</a>,
+forty years of Elisp semantics leave little room to move. Native
+compilation gave only ~1.2x over byte-compiled <code>.elc</code> on real
+workloads in my testing (like Python, Elisp spends most of its time in
+runtime primitives, not the dispatch loop).</p><p>Nobody who lives in Emacs edits one file at a time. A real session
+runs half an OS in parallel: giant fontified Org buffers, code, media,
+chat, terminals, and agents hammering MCP over Elisp WebSockets.
+Jamming all of that onto one thread in 2026 is architectural
+malpractice. One sync or heavy font-lock pass freezes the whole
+machine, and GNU’s answer is <code>C-g</code> and <code>so-long-mode</code>.</p><h2 id="architecture-xi-editor-without-the-rpc-trap">Architecture: xi-editor without the RPC trap</h2><p>Raph Levien’s
+<a href="https://raphlinus.github.io/xi/2020/06/27/xi-retrospective.html">xi-editor retrospective</a>
+nailed persistent ropes and monoidal text summaries; pushing plugins
+and UI state across async JSON-RPC is what sank it. Romacs keeps the
+data structures and drops the RPC split.</p><p>Buffer state lives in Rust (<a href="https://github.com/romacs-org/romacs/tree/master/crates/romacs-store"><code>romacs-store</code></a>) with O(1) snapshots. A
+B-tree of per-chunk syntax summaries
+(<a href="https://github.com/romacs-org/romacs/blob/master/crates/romacs-vm/src/syntax_index.rs"><code>syntax_index.rs</code></a>), following
+Mytkowicz et al.’s
+<a href="https://dl.acm.org/doi/10.1145/2541940.2541988">Data-Parallel Finite-State Machines</a>,
+caches lazy summaries per entry state so parses fold O(log n) instead
+of rescanning: <code>syntax-ppss</code> on 40K-line <code>xdisp.c</code> drops from 108 ms
+in GNU to 594 µs (181x). Elisp keeps sequential semantics on the
+main VM and hands immutable frame snapshots to a <code>wgpu</code> render thread.</p><p>The broader rule is less Elisp, more Rust. Commands, modes, hooks,
+and live customization stay in Elisp, while everything that runs per
+key, edit, frame, or item moves to Rust and keeps its data there until
+Lisp asks for a value. Tree-sitter queries compile and match
+natively, fuzzy file-find across 5,000 files drops from 88.2 ms to
+2.51 ms (35x), opening a 15 MB C header drops from a 1.84 s UI freeze
+to 12.8 ms (144x), and typing in 40K-line <code>xdisp.c</code> drops from 15.4 ms
+to 1.04 ms (15x).</p><p>Heavy Lisp (network, syncs, parsing, search) moves to child worker
+VMs (<a href="https://github.com/romacs-org/romacs/blob/master/crates/romacs-vm/src/isolate.rs"><code>isolate.rs</code></a>) and long-lived session owners
+(<a href="https://github.com/romacs-org/romacs/tree/master/crates/romacs-vm/src/owner"><code>owner/</code></a>), modeled
+on Erlang and Racket’s
+<a href="https://dl.acm.org/doi/10.1145/2047849.2047860">Places</a>, over
+frozen snapshots and sealed <code>memfd</code> values, committing back at batch
+boundaries. Per-buffer turns
+(<a href="https://github.com/romacs-org/romacs/blob/master/crates/romacs-vm/src/owner_turn.rs"><code>owner_turn.rs</code></a>) park a busy buffer
+while every other buffer stays live.</p><h2 id="everything-in-one-lisp-machine">Everything in one Lisp machine</h2><p>The point of Romacs is never having to leave it. <code>romacs-browser</code>
+runs <code>libcef</code> out of process with built-in adblocking and passes
+frames straight to <code>wgpu</code> via DMA-BUF, so real web apps and video
+live in ordinary Emacs windows. A native PDF reader, an embedded
+terminal (<code>romacs-term</code>), built-in mail (<code>romacs-mail</code>, 8.1x faster
+cold indexing than <code>notmuch</code>), tree-sitter, and fuzzy completion ship
+out of the box, all programmable from Lisp.</p><p>GNU Emacs omits FFI by policy, gating native extensions behind
+GPL-declared C dynamic modules to make calling external libraries
+harder. Romacs trusts users with <strong>actual freedom</strong> on their own machine
+and ships direct <code>libffi</code> from Lisp with no C glue. Anything with its
+own runtime or crash surface plugs in as an out-of-process service
+over a Unix socket, so Romacs can absorb whatever tool or ecosystem I
+need next without bloating or stalling the VM.</p><p>Agents are not bolted on; they sit at the heart of the machine and
+help shape it. Romacs acts as a multi-agent workspace with the same
+orchestration as T3 Code: rather than replacing your agent harness, it
+wraps Claude Code, Codex, agy, and others, letting Claude delegate
+to Codex/agy as subagents across worktrees while exposing
+Romacs-specific MCP tools (buffers, windows, open PDFs, live Lisp).
+<code>romacs-agent-host</code> supervises every harness out of process over
+NDJSON on a Unix socket so sessions outlive restarts. That is why I
+stopped trying to turn T3 Code into Emacs.</p><p>All of it runs on a Smalltalk-style live image. At idle, Romacs
+snapshots its loaded heap into <code>/dev/shm</code> in sub-ms steps for a live
+zygote that worker VMs fork warm from. <code>romacs-live-update</code> hot-loads
+changed Lisp in place, and <code>romacs-keeper</code> carries child processes,
+buffers, windows, and running agents across supervised restarts into
+new Rust builds (rolling back if startup checks fail). An agent can
+patch Romacs, live-load it, or restart into a new build without
+dropping its own conversation.</p><blockquote><p>Romacs is not chasing 100% parity with GNU Emacs—if you want GNU
+Emacs, use GNU Emacs. I’ve cut 600K+ lines of legacy Elisp, dropped
+TTY (<code>-nw</code>), and target Linux (Wayland/X11 + Vulkan) only. Core Elisp
+stays held to GNU’s pinned ERT suite so packages like Org and Dired
+work, without carrying forty years of museum architecture that cannot keep up with modern workflows.</p></blockquote><h2 id="future-plans">Future plans</h2><p>Next is pushing the ownership model to multi-core parallel Elisp jobs
+(keeping sequential Elisp semantics once fork pauses drop below a
+single frame) and rewriting my older packages around the Unix-socket
+service boundary, starting with <code>jabber.el</code> backed by an Elixir/BEAM
+service.</p><p>I am not chasing a faster Elisp interpreter. On tight pure-Elisp
+loops, GNU’s native-comp is still ~3x faster than Romacs, and it will
+probably stay that way since I have no plans to add a JIT. Real
+speedups come from rethinking the architecture, not compiling Elisp
+faster: that is how you get 10-180x gains on everyday workloads, keep
+every interactive operation under a single 60 Hz frame, and drop an
+11.6-second UI freeze while typing during <code>keep-lines</code> on a 6.5 MB
+file down to 10.3 ms on a 2011 ThinkPad X220 (1,120x; full results in
+<a href="https://github.com/romacs-org/romacs/blob/master/doc/benchmarks.md">doc/benchmarks.md</a>).</p><p>The goal is an environment that <strong>never</strong> freezes. 180x is where 0.1.0
+starts, not where it ends: parallel Elisp across every core is next.</p><h2 id="try-it">Try it</h2><p><a href="https://github.com/romacs-org/romacs/releases/tag/v0.1.0">Romacs 0.1.0</a> is out for x86_64 Linux (Wayland or X11 with Vulkan;
+<code>libcef</code> is optional for the browser):</p><div><pre><code data-language="sh">curl -fsSL https://thanosapollo.org/romacs/install.sh | bash
+</code></pre></div><p>Source is on <a href="https://github.com/romacs-org/romacs">GitHub</a> and a <a href="https://git.thanosapollo.org/romacs">self-hosted mirror</a>; build it with <code>cargo</code> if
+you prefer. Give it a try: send me your thoughts by public@thanosapollo.org, or open
+bug reports and feature requests on <a href="https://github.com/romacs-org/romacs/issues">GitHub</a>.</p></div></div>

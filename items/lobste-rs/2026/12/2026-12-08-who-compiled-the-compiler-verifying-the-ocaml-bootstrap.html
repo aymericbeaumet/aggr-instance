@@ -1,0 +1,418 @@
+<div id="readability-page-1" class="page"><div>
+        <p>The OCaml compiler is written in OCaml. To build it, you need an OCaml compiler,
+which presents a chicken-and-egg problem. To sidestep this difficulty, the
+repository contains a binary version of the OCaml compiler, <code>boot/ocamlc</code>, the
+“bootstrap compiler”. This binary compiler is used to build the current compiler
+from its source code. The bootstrap compiler typically lags behind the current
+compiler. The only requirement is that it should understand the subset of the
+language used by the current compiler source code. It does not need to
+understand the full language accepted by the current compiler.</p>
+<p>Once in a while, the bootstrap compiler is replaced by the current compiler. In
+this way, each OCaml compiler in use today descends from a long chain of
+binaries that goes back decades. For OCaml, this process started more than 30
+years ago, on <a href="https://github.com/ocaml/ocaml/commit/61bd8ace6bdb2652f4d51d64e3239a7105f56c26">May 4,
+1995</a>.</p>
+<p>This is an elegant solution that allows writing a compiler in the same language
+that it accepts, and is used for many well-known languages: Go, Haskell, Java,
+Pascal, Rust, C, Scheme, Scala, etc. We say that these languages are
+<em>bootstrapped</em>.</p>
+<p>There is only one hitch in the story: this approach requires storing and
+preserving a binary artifact in addition to the source code in order to build
+the current compiler. And the binary artifact by its very nature is an opaque
+object that cannot be readily inspected. As we will see in the next section,
+this means that all bootstrapped languages are potentially vulnerable to a
+certain type of attack.</p>
+<p>In the rest of this note, we will recall how this vulnerability happens, and
+what countermeasures are available to guard against it. After that, we will
+explain how we implemented these countermeasures in the context of the OCaml
+compiler, increasing confidence in the safety of its bootstrap process. The
+result is a continuous check of the bootstrap compilers of the development and
+release branches since 5.1, with its results published at:</p>
+<p><a href="https://lexifi.github.io/ocaml-bootstrap-check/">https://lexifi.github.io/ocaml-bootstrap-check/</a></p>
+<h2 id="the-trusting-trust-attack-and-diverse-double-compiling">The Trusting Trust attack and diverse double-compiling</h2>
+<p>In his 1984 Turing Award lecture, <a href="https://www.cs.cmu.edu/~rdriley/487/papers/Thompson_1984_ReflectionsonTrustingTrust.pdf"><em>Reflections on Trusting
+Trust</em></a>,
+Ken Thompson described a compiler binary that inserts a backdoor into the
+programs it compiles. It also inserts the same backdoor-inserting trick into
+any compiler it compiles, even though the source code itself is unmodified.
+Since the source code remains unmodified, reading it reveals nothing, but using
+the compromised binary to rebuild the compiler from that same untampered source
+code carries the attack on to the next compiler version.</p>
+<p>To be clear, the question here is whether the compiler binary corresponds to the
+source code or not: if it corresponds to the source code, then any backdoor can
+be spotted (in principle) by reading the code. But if it does not, then there is
+no way to spot the hack as inspecting the compiler binary directly is not
+feasible in practice.</p>
+<p>In 2005, David A. Wheeler <a href="https://dwheeler.com/trusting-trust/">proposed</a> a
+countermeasure to the Trusting Trust attack, called <em>diverse double-compiling</em>.
+The basic idea is that if you have source code <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> and a binary compiler <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> and
+you want to prove that <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> corresponds to <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span>, then it is enough to write
+another compiler for the language in which <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> is written, say <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>C</mi></mrow><annotation encoding="application/x-tex">C</annotation></semantics></math></span></span>, that does
+not use <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span>, and:</p>
+<ol>
+<li>compile <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>C</mi></mrow><annotation encoding="application/x-tex">C</annotation></semantics></math></span></span>, producing a compiler <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span>, and then</li>
+<li>compile <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> again, this time with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span>, producing <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mrow><mo mathvariant="normal">′</mo><mo mathvariant="normal">′</mo></mrow></msup></mrow><annotation encoding="application/x-tex">B''</annotation></semantics></math></span></span>.</li>
+</ol>
+<p>If <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mrow><mo mathvariant="normal">′</mo><mo mathvariant="normal">′</mo></mrow></msup></mrow><annotation encoding="application/x-tex">B''</annotation></semantics></math></span></span> is bit-for-bit identical to <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> then you can be reasonably sure that
+<span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> has not been tampered with. Note that typically <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span> will not
+coincide with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span>, as they have been produced by different compilers. However,
+<span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mrow><mo mathvariant="normal">′</mo><mo mathvariant="normal">′</mo></mrow></msup></mrow><annotation encoding="application/x-tex">B''</annotation></semantics></math></span></span> and <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> are produced by compilers built from the <em>same</em> source <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span>, so if
+<span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> is faithful to <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> they can be expected to coincide exactly.</p>
+<p>These two steps give the methodology its “double-compiling” moniker.</p>
+<h2 id="double-compiling-the-ocaml-bootstrap">Double-compiling the OCaml bootstrap</h2>
+<p>As we have explained, in order to implement the diverse double-compiling
+countermeasure for OCaml, we need to have an <em>independent</em> compiler for OCaml,
+the language in which the compiler is written.</p>
+<p>However, writing a compiler for OCaml from scratch is a non-trivial endeavour, so
+here we use a slightly different approach that allows us to reach the same
+conclusion, and to reuse the actual source code of the compiler, reducing the
+amount of work considerably.</p>
+<p>The idea is to write a <em>source-level interpreter</em> for OCaml, call it <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi></mrow><annotation encoding="application/x-tex">T</annotation></semantics></math></span></span>. The
+role of the independent compiler <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>C</mi></mrow><annotation encoding="application/x-tex">C</annotation></semantics></math></span></span> will be played by the interpreter <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi></mrow><annotation encoding="application/x-tex">T</annotation></semantics></math></span></span>
+running the source code <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span>. The source code <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> interpreted by <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi></mrow><annotation encoding="application/x-tex">T</annotation></semantics></math></span></span> will then be
+used to compile the same <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> (following the list of files in OCaml’s own
+<code>Makefile</code>) to a <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span>, as in the general approach. The compiler <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span> will then
+be fed back, <em>in lieu of the bootstrap compiler</em>, into the usual build process
+in a fresh copy of the tree to produce <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mrow><mo mathvariant="normal">′</mo><mo mathvariant="normal">′</mo></mrow></msup></mrow><annotation encoding="application/x-tex">B''</annotation></semantics></math></span></span>, which will be compared with the
+committed binary blobs.</p>
+<p>We call the two compilations <em>stage 1</em> (<span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi></mrow><annotation encoding="application/x-tex">T</annotation></semantics></math></span></span> running <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> compiling <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> to <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span>)
+and <em>stage 2</em> (<span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span> compiling <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span></span> to <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mrow><mo mathvariant="normal">′</mo><mo mathvariant="normal">′</mo></mrow></msup></mrow><annotation encoding="application/x-tex">B''</annotation></semantics></math></span></span>). Owing to a number of shortcuts and
+simplifications in the implementation of the interpreter, the stage 1 compiler
+behaves quite differently from <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span> (see
+<a href="#how-the-stage-1-compiler-differs-from-upstream">below</a>), and so <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mo mathvariant="normal" lspace="0em" rspace="0em">′</mo></msup></mrow><annotation encoding="application/x-tex">B'</annotation></semantics></math></span></span> is very
+much <em>not</em> identical to <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span>. This does not pose problems for diverse
+double-compiling, which only compares <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>B</mi><mrow><mo mathvariant="normal">′</mo><mo mathvariant="normal">′</mo></mrow></msup></mrow><annotation encoding="application/x-tex">B''</annotation></semantics></math></span></span>, the result of stage 2, with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span></span>.</p>
+<p>One extra difficulty is presented by the OCaml <em>lexer</em>. Indeed, the lexer
+(contained in the file <code>parsing/lexer.mll</code>) needs the <code>ocamllex</code> tool to be
+translated into OCaml code. This tool is written in OCaml and so it can also be
+executed by our interpreter. However, the lexer of the lexer (<code>lex/lexer.mll</code>)
+is written in <code>ocamllex</code> syntax, which presents a (smaller) chicken-and-egg
+issue. To work around this difficulty, we implemented a
+<a href="https://github.com/LexiFi/ocaml-bootstrap-check/blob/master/bootstrap/ocamllex/lexer.ml">hand-written</a>
+lexer to replace the output of <code>ocamllex</code> on <code>lex/lexer.mll</code>. It is this
+hand-written lexer that is executed by our interpreter in stage 1, breaking the
+cycle.</p>
+<p>The “trusted base” of this approach (i.e., the perimeter of components that one
+must trust to be untampered to deduce the same for the OCaml bootstrap) is then:</p>
+<ul>
+<li>the Rust compiler, which builds the interpreter;</li>
+<li>the C compiler, which builds <code>ocamlrun</code> for stage 2;</li>
+<li>the Menhir-generated parser, which is committed and not regenerated;</li>
+<li>to a lesser extent, the C library (used to format and parse floats, etc.),
+Python (which drives the build), and the operating system and machine running
+the check.</li>
+</ul>
+<h2 id="design-choices">Design choices</h2>
+<p>In this section we list some of the salient design decisions that we made in our
+implementation.</p>
+<ul>
+<li><strong>No type checker.</strong> The compiler’s sources have already been type-checked
+upstream, and OCaml’s semantics are, for the most part, independent of types,
+so we can obviate the need for a type checker in the interpreter. This allows
+a big simplification in the interpreter codebase. Usually, type information is
+necessary to compile OCaml, owing to type-directed disambiguation of
+constructors and record labels. We sidestep this difficulty by representing
+these by name (see below).</li>
+<li><strong>Own runtime primitives.</strong> While the interpreter is able to reuse the source
+code of the standard library, it needs to reimplement the runtime primitives,
+as it cannot reuse those of the OCaml runtime, which are written in C. The
+<code>js_of_ocaml</code> compiler, which reimplements them in JavaScript, showed that
+this is not too hard to do while preserving semantics. Only the primitives
+actually used by the bytecode compiler need to be reimplemented: a bit more
+than a third of all primitives.</li>
+<li><strong>OCaml’s memory layout.</strong> Values have the same layout as in OCaml: tagged
+integers, and blocks with a header (size and tag) followed by fields, with
+strings and floats represented as usual. This lets runtime primitives follow
+their C originals closely, and the standard library run unchanged, including
+<code>Marshal</code>, polymorphic comparison and hashing. The one exception is the layout
+of constructors and records, described below.</li>
+<li><strong>No garbage collector.</strong> Each compilation is a short-lived process, and
+nothing is ever freed. Compiling the most demanding file takes between 3 and
+4.3 GiB, depending on the version of OCaml (see table below).</li>
+<li><strong>Simple pretreatment.</strong> For efficiency, a simple form of pretreatment of the
+AST is performed to resolve local variables and do some other simple static
+optimization of information known at compile time. Flat closures are used, as
+in OCaml.</li>
+<li><strong>Labels at run time.</strong> Without types, labelled and optional arguments
+are matched with the parameters of the closure being applied when the
+call happens.</li>
+<li><strong>Constructors and records by name.</strong> The interpreter does not use OCaml’s
+runtime representation of variants and records, whose use depends on type
+information. This is explained in the next section.</li>
+</ul>
+<h2 id="constructors-and-records-by-name">Constructors and records by name</h2>
+<p>OCaml lets you use a constructor or a record field that is not the one in scope,
+or not in scope at all, if the expected type can be deduced via type checking:</p>
+<div><pre><code data-language="ocaml">type t = A | B
+type u = C | A
+let f (x : t) = match x with A -&gt; 0 | B -&gt; 1   (* t's A, not u's *)
+</code></pre></div><p>With OCaml’s representation, <code>t</code>’s <code>A</code> is the integer 0 but <code>u</code>’s <code>A</code> is the
+integer 1, so an interpreter that took the <code>A</code> in scope, <code>u</code>’s, would silently
+take the wrong branch: it needs to know which type each constructor belongs to.
+The compiler sources rely on this so-called “type-directed disambiguation”
+heavily (about 1,500 uses in OCaml 5.5: some 870 constructors and 620 record
+labels).</p>
+<p>Our interpreter sidesteps the question by representing values so that the name
+alone is enough:</p>
+<ul>
+<li>A constructor is a block holding its name, and its argument if it has one (a
+tuple if it has several, a record if it has an inline record): <code>A</code> is <code>["A"]</code>
+and <code>Pair (x, y)</code> is <code>["Pair"; (x, y)]</code>, whatever their type. The names are
+interned, so that matching a constructor is a pointer comparison. The
+constructors of the predefined types (<code>false</code>, <code>true</code>, <code>()</code>, <code>[]</code>, <code>::</code>,
+<code>None</code> and <code>Some</code>) keep their usual representation, as the runtime primitives
+depend on it.</li>
+<li>Exceptions (and other extension constructors) are represented in the same
+way.</li>
+<li>Only the short name counts: <code>M.A</code> and <code>N.A</code> are the same constructor, and
+likewise for exceptions. This is not correct in general, but does not cause
+problems in the compiler (see <a href="#how-the-stage-1-compiler-differs-from-upstream">below</a>).</li>
+<li>A record is a block holding its fields, sorted by label, followed by a
+shared descriptor listing the labels: <code>{b = 1; a = "x"}</code> is
+<code>["x"; 1; &lt;a, b&gt;]</code>. Reading the field <code>a</code> of a record means finding <code>a</code> in its
+descriptor.</li>
+</ul>
+<h3 id="declaration-directed-disambiguation">Declaration-directed disambiguation?</h3>
+<p>The first versions of the interpreter used OCaml’s own value representation, so
+that stage 1 could produce <code>.cmi</code> and <code>.cmo</code> files identical to upstream’s,
+which was useful for debugging. To resolve constructors and labels without a
+type checker, we built a resolver that linked each use to a type declaration in
+scope, reasoning purely syntactically, without unification: from the number of
+arguments of a constructor, the other constructors of the same <code>match</code>, type
+annotations, the declared types of the enclosing constructor or record field,
+and so on. Where these heuristics did not suffice, a small file of hints (2 to 7
+per version) named the type, and an oracle built on the upstream type checker’s
+<code>.cmt</code> files checked every choice.</p>
+<p>That resolver implemented, in effect, a kind of <em>declaration-directed</em>
+disambiguation: everything it could resolve on its own used an expected type
+that comes from <em>declarations</em>: type definitions, <code>val</code> specifications,
+annotations, and declarations in the syntactic scope around the use site. Hints
+were needed where OCaml gets the expected type by <em>inference</em>/<em>unification</em>, for
+example from the body of an unannotated local function:</p>
+<div><pre><code data-language="ocaml">(* typing/includecore.ml *)
+let mark usage cstrs =
+  List.iter (fun cstr -&gt;
+    Env.mark_constructor_used usage cstr.Types.cd_uid
+  ) cstrs
+in
+...
+mark Env.Exported cstrs2
+</code></pre></div><p>Module <code>Env</code> declares two types with a constructor <code>Exported</code>,
+<code>constructor_usage</code> and <code>label_usage</code>, with different representations. Nothing
+at the use site says which one is meant: the type of <code>usage</code> is only known from
+the body of <code>mark</code>, by inference. This was one of the two hints needed for 5.5.</p>
+<p>Once we switched to representing constructors and record labels by name, we
+could get rid of this machinery. But the experiment suggests that a notion of
+declaration-directed disambiguation may be worth exploring in the future. It
+would be a bit weaker than type-directed disambiguation, but strong enough to
+cover nearly all of the cases found in practice. Above all, it could be
+<em>specified</em> independently of the type checker, giving a well-specified feature:
+today, which constructor or label a name refers to is defined only by the
+implementation of the type checker. It would also allow tools without a type
+checker, such as our interpreter, to implement the same semantics.</p>
+<p><a href="https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0366-no-ambiguous-field-access.rst">GHC Proposal
+366</a>
+addresses a related question in the Haskell compiler.</p>
+<h2 id="how-the-stage-1-compiler-differs-from-upstream">How the stage 1 compiler differs from upstream</h2>
+<p>Since only stage 2 must reproduce the committed binaries, the stage 1 compiler
+(the interpreter running the compiler’s sources) may behave differently from the
+upstream compiler, as long as the compiler it builds is correct. Here are some
+differences between the stage 1 compiler and the upstream one:</p>
+<ul>
+<li><strong>Representation of values.</strong> Constructors, exceptions and records are
+represented by name, as described above. Programs that look at the
+representation of values can observe the difference: <code>Obj</code> functions, and
+polymorphic comparison and hashing. For example, <code>compare</code> orders the
+constructors of a type by name rather than by their position in its
+declaration, and <code>Hashtbl.hash</code> gives different values, so that hash tables
+whose keys contain constructors or records are iterated in a different order.
+This can change identifiers in the output of stage 1, without compromising its
+validity.</li>
+<li><strong>Constructors and exceptions identified by their short name.</strong> Two
+constructors with the same short name are merged into one, whatever the
+module or type they come from. This is incorrect in general, but it does not
+cause problems in the compiler:
+<ul>
+<li>For ordinary variants, typing already guarantees that a value of type <code>t</code> is
+only ever matched against the constructors of <code>t</code>, so merging <code>t</code>’s <code>A</code> with
+<code>u</code>’s <code>A</code> cannot change which branch is taken. Only programs that inspect
+runtime representations (<code>Obj</code>, polymorphic comparison and hashing) could
+observe the difference.</li>
+<li>For exceptions it does change the meaning of programs: two different
+exceptions with the same name are the same exception (<code>Typecore.Error</code> and
+<code>Env.Error</code>, for example), so a handler for one also catches the other; and
+an alias <code>exception E = F</code> is a distinct exception, so a handler for <code>F</code>
+does not catch <code>E</code>. Telling them apart would require types (is <code>Error x</code> an
+exception or <code>result</code>’s <code>Error</code>?). In the compiler this only matters on
+error paths, which a successful compilation does not take: when the
+interpreted compiler reports an error, the message may be wrong. This
+cannot make a check succeed wrongly.</li>
+</ul>
+</li>
+<li><strong>Incompatible artifacts.</strong> Since <code>Marshal</code> writes values in the interpreter’s
+representation, the <code>.cmi</code> and <code>.cmo</code> files written in stage 1 are not
+compatible with the upstream compiler. Stage 2 therefore starts from scratch,
+rebuilding even the standard library (<code>make coldstart</code>) with the compiler
+built by stage 1. The bytecode executables built by stage 1 are ordinary
+bytecode executables, run by the ordinary <code>ocamlrun</code>.</li>
+<li><strong>Evaluation order.</strong> The interpreter makes its own choices: for example, the
+fields of a record expression are evaluated from right to left in source
+order, whereas <code>ocamlc</code>’s order depends on the type declaration, which the
+interpreter does not know. Since the compiler draws fresh identifiers from
+global counters, this changes the identifiers in stage 1’s output, but not its
+meaning.</li>
+<li><strong>No sharing of constants.</strong> <code>ocamlc</code> allocates constant expressions once,
+and <code>Marshal</code> preserves that sharing; the interpreter allocates them each time.</li>
+<li><strong>The whole standard library.</strong> When <code>ocamlc</code> links a program, it includes
+only the modules of the standard library that the program uses. The
+interpreter loads all of them, in link order, each time it starts, so the
+initialization code of modules the compiler does not use runs too.</li>
+<li><strong>Fewer outputs.</strong> The stage 1 compiler is invoked without <code>-bin-annot</code> and
+<code>-g</code>: the <code>.cmt</code> files and debugging information it would write are useless
+for stage 2.</li>
+<li><strong>Unsupported features.</strong> The interpreter does not implement what the compiler
+sources do not use: effects, classes and objects with methods, <code>Dynlink</code>,
+marshalling closures, among others.</li>
+</ul>
+<h2 id="live-verification-of-ocaml-bootstrap">Live verification of OCaml bootstrap</h2>
+<p>As part of this project, we created a static website and a periodic CI job
+running on GitHub verifying the bootstrap compiler on the development and
+release branches, starting with 5.1. Each time the bootstrap compiler on any of
+these branches is updated, the new bootstrap compiler is automatically verified,
+and the results are posted on the website:</p>
+<p><a href="https://lexifi.github.io/ocaml-bootstrap-check/">https://lexifi.github.io/ocaml-bootstrap-check/</a></p>
+<p>A full check, both compilations and the comparison, takes under 2.5 minutes on a
+16-core laptop. Here are the measurements for each branch (configuring the
+sources takes the rest of the time; the peak memory is that of the most
+demanding single process):</p>
+<div>
+<table>
+	<thead>
+			<tr>
+					<th>Branch</th>
+					<th>Commit</th>
+					<th>Stage 1</th>
+					<th>Stage 2</th>
+					<th>Total</th>
+					<th>Peak memory</th>
+			</tr>
+	</thead>
+	<tbody>
+			<tr>
+					<td>5.1</td>
+					<td><code>bdda743eb6</code></td>
+					<td>84 s</td>
+					<td>23 s</td>
+					<td>126 s</td>
+					<td>3.01 GiB</td>
+			</tr>
+			<tr>
+					<td>5.2</td>
+					<td><code>85d9a7ed35</code></td>
+					<td>71 s</td>
+					<td>25 s</td>
+					<td>115 s</td>
+					<td>3.47 GiB</td>
+			</tr>
+			<tr>
+					<td>5.3</td>
+					<td><code>1ccb919e35</code></td>
+					<td>80 s</td>
+					<td>26 s</td>
+					<td>125 s</td>
+					<td>3.40 GiB</td>
+			</tr>
+			<tr>
+					<td>5.4</td>
+					<td><code>152d7ca5dd</code></td>
+					<td>88 s</td>
+					<td>30 s</td>
+					<td>138 s</td>
+					<td>3.96 GiB</td>
+			</tr>
+			<tr>
+					<td>5.5</td>
+					<td><code>c7b6787eb4</code></td>
+					<td>93 s</td>
+					<td>32 s</td>
+					<td>142 s</td>
+					<td>4.14 GiB</td>
+			</tr>
+			<tr>
+					<td>5.6</td>
+					<td><code>41051b62f0</code></td>
+					<td>96 s</td>
+					<td>33 s</td>
+					<td>145 s</td>
+					<td>4.22 GiB</td>
+			</tr>
+			<tr>
+					<td>trunk</td>
+					<td><code>757bfa341d</code></td>
+					<td>100 s</td>
+					<td>33 s</td>
+					<td>149 s</td>
+					<td>4.25 GiB</td>
+			</tr>
+	</tbody>
+</table>
+</div>
+<p>Each commit is the last one that updated <code>boot/ocamlc</code> on its branch at the time
+of writing; all seven were verified. The machine used for these measurements had
+an Intel Core Ultra X7 358H (16 cores) and 32 GB of memory.</p>
+<p>Incidentally, the check turned up one curiosity. In several releases (5.2.1,
+5.3.0, 5.4.0 and 5.4.1), the rebuilt <code>boot/ocamlc</code> differed from the committed
+one in a single string: the version. For example, the <code>boot/ocamlc</code> of 5.4.1
+says it is <code>5.4.1+dev0-2025-10-09</code>, while <code>VERSION</code> contains <code>5.4.1</code>: the
+release was bootstrapped in a tree whose generated <code>stdlib/sys.ml</code> was stale.
+With that version string put back, the rebuilt compiler is byte-identical. To
+handle this case, the checker now takes the version from the binary when it
+differs from <code>VERSION</code>.</p>
+<p>We plan to maintain the interpreter and this website going forward to provide an
+easy a posteriori check that the committed bootstrap compilers correspond to
+their sources, which rules out a Trusting Trust attack hidden in them (up to the
+trusted base described above).</p>
+<h2 id="prior-work">Prior work</h2>
+<p>The most relevant prior work for us is the
+<a href="https://github.com/Ekdohibs/camlboot">Camlboot</a> project of Nathanaëlle Courant,
+Julien Lepiller and Gabriel Scherer (their paper, <a href="https://arxiv.org/pdf/2202.09231"><em>Debootstrapping without
+Archeology</em></a>, is highly recommended for more
+details on the subject). Like us, the Camlboot project, which targeted OCaml
+4.07, used an interpreter running on the compiler source code. Their interpreter
+was written in a MiniML subset of OCaml, and then compiled to bytecode using an
+independently written MiniML-to-bytecode compiler written in Guile (a Scheme
+dialect). The bytecode was then executed using the standard OCaml <code>ocamlrun</code>
+runtime (which is written in C). This allowed them to benefit from a GC and to
+share the runtime primitives with the official implementation.</p>
+<p>In contrast, our interpreter is a classical source-level interpreter completely
+independent of the OCaml runtime. This means that we had to reimplement the
+runtime primitives used by the compiler (a bit more than a third of all
+primitives), and we simply worked around the need for a GC by never deallocating
+anything. The implementation technique that we used has one visible upside:
+while Camlboot took about 4 hours to verify a bootstrap on 2022 hardware, our
+approach takes under 2.5 minutes to do the same on present-day (2026) hardware.</p>
+<p>Another source of inspiration was Vitor Sessak’s <a href="https://github.com/vitor1001/ocaml/tree/bootstrap">interpreter of OCaml in
+C++</a>
+(<a href="https://discuss.ocaml.org/t/bootstrapping-the-ocaml-compiler/18835">announcement</a>),
+which is close to our approach. In particular, it also represents constructors
+and records by name, so that no type resolution is needed, at the price of
+producing incompatible binary artifacts (<code>.cmi</code> and <code>.cmo</code> files).</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>This post presents an implementation of the diverse double-compiling
+countermeasure against Trusting Trust attacks for the OCaml compiler. The
+verification of the bootstrap binaries is performed continuously and the results
+are made available on the website:</p>
+<p><a href="https://lexifi.github.io/ocaml-bootstrap-check/">https://lexifi.github.io/ocaml-bootstrap-check/</a></p>
+<p>The approach is based on a source-level interpreter for (a subset of) OCaml,
+written in Rust. This development increases our confidence that the bootstrap
+binaries of the compiler distribution have not been compromised.</p>
+<p>The source-level interpreter also suggested a possible refinement of the
+type-directed disambiguation of the official compiler, a declaration-directed
+disambiguation (see <a href="#declaration-directed-disambiguation">above</a>), which may be
+interesting to explore in the future.</p>
+<p>The code for this development is available at
+<a href="https://github.com/LexiFi/ocaml-bootstrap-check">https://github.com/LexiFi/ocaml-bootstrap-check</a>, under the same license as the
+OCaml distribution (LGPL with a linking exception).</p>
+<p>Questions? You can reach me at <a href="mailto:nicolas.ojeda.bar@lexifi.com">nicolas.ojeda.bar@lexifi.com</a>. Thank you for reading!</p>
+
+      </div></div>
