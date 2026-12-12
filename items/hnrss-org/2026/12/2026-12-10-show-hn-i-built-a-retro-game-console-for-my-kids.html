@@ -1,0 +1,176 @@
+<div id="readability-page-1" class="page"><div>
+          <p><span>TL;DR:</span> Skiva is a home-built retro console where each game is represented by a 3D-printed mini-vinyl with an embedded NFC tag. Each kid has their own character token, daily time allowance and save states. It's powered by a Raspberry Pi 5 running a custom Rust app built on top of libretro.</p>
+<figure>
+  <video controls="" width="100%" preload="metadata" playsinline="" poster="https://simedw.com/2026/12/10/skiva-retro-console/images/skiva-video-poster.jpg">
+    <source src="https://simedw.com/2026/12/10/skiva-retro-console/videos/skiva-demo-web-720p.mp4" type="video/mp4">
+    Your browser does not support the video tag.
+  </video>
+</figure>
+
+<p>As my kids are getting older, they want to play more video games. Unfortunately, a lot of games on the iPad are full of ads, parental controls are wonky, and getting the kids to stop playing requires a master's degree in hostage negotiation.</p>
+<p>I also missed some of the games from my own childhood.</p>
+<h2 id="the-first-prototype">The first prototype</h2>
+<p>Over the summer I started building a simple game console. I wanted each game to be represented by something physical, each kid to have their own time limits, and saving to be effortless.</p>
+<p>I wanted to get rid of the infamous "I just need to find a save point" defence! </p>
+<p>The first prototype was a Raspberry Pi 5 (4GB, since 8GB was too expensive), an NFC reader and a stack of blank white NFC cards. The kids would tap their personal card to load their profile, and then tap a shared game card to start playing.</p>
+<p>Each profile gets a fixed number of minutes per day. When the time runs out, the console takes a save-state snapshot and stops the game automatically.</p>
+<p>The runtime is written in Rust, using SDL3 for graphics and audio and libretro for the emulators. It currently supports <strong>SNES, N64, GBA, and PlayStation</strong>. Most of it was straightforward to implement, apart from some N64 performance issues that took a while to iron out. I also built a small companion web dashboard in Elixir with LiveView so I can grant bonus time from my phone.</p>
+<p>It all worked well, but it felt a bit sterile with plain white cards and exposed Raspberry Pi cables sitting under the TV.</p>
+<p><img alt="Early bench prototype with a Raspberry Pi 5 and a PN532 NFC reader" src="https://simedw.com/2026/12/10/skiva-retro-console/images/ttp-prototype-bench.jpg"></p>
+<p>Then on Black Friday I bought my first 3D printer, and we were off to the races.</p>
+<h2 id="the-physical-interface">The physical interface</h2>
+<p>I wanted it to look and feel like a proper game console, with physical objects taking the place of menus.</p>
+<p>When one of the kids places their character in the little slot, the console wakes up the TV and switches to the correct HDMI input using HDMI-CEC. They then pick a mini-vinyl from their collection and put it on the turntable to start the game.</p>
+<p>Lift the vinyl off and the game is automatically saved. Put it back on tomorrow and it picks up where they left off. Each kid has their own save states, so they can both play <em>Ocarina of Time</em> without messing up each other's progress.</p>
+<p>The LED ring around the turntable doubles as a countdown timer. As their time runs out, fewer and fewer LEDs are lit. I've also added a physical pause button, which pauses both the game and the timer.</p>
+<p>Under the hood, there are two PN532 NFC readers connected to separate I2C buses on the Raspberry Pi. The NFC tags themselves don't contain anything interesting; I just use their unique IDs to look up the corresponding game or player.</p>
+
+
+<figure>
+  
+  <figcaption>High-level architecture of Skiva.</figcaption>
+</figure>
+
+<h2 id="designing-the-enclosure">Designing the enclosure</h2>
+<p>This was the first time I'd designed physical hardware like this, so I got a bit carried away at first. I wanted the turntable platter to actually spin, and even thought about letting the kids DJ-scratch the discs.</p>
+<p>Once I figured out the parts I needed, I ordered them and measured everything with my trusty calipers. Quite a few dimensions differed from the datasheets, probably because I mostly bought cheap components.</p>
+<p>For the 3D model I used <a href="https://github.com/gumyr/build123d">build123d</a>, a Python CAD library for parametric modelling. Rather than drawing things in a traditional CAD application, you describe the geometry in code. Being able to use variables, functions, and loops to design physical objects felt surprisingly natural coming from software.</p>
+
+
+<figure id="ttp-disc-code">
+  <pre><code>1# 68 × 4 mm grooved vinyl with a sealed pocket for a 25 mm NTAG215 coin2with BuildPart() as disc:3    Cylinder(radius=34.0, height=4.0, align=(Align.CENTER, Align.CENTER, Align.MIN))4    for gr in (19.0, 20.8, 22.6, 24.4, 26.2, 28.0, 29.8):5        with BuildSketch(Plane.XY.offset(4.0)):6            Circle(gr + 0.38)7            Circle(gr - 0.38, mode=Mode.SUBTRACT)8        extrude(amount=-0.50, mode=Mode.SUBTRACT)9    with Locations((0, 0, 1.6)):10        Cylinder(radius=13.1, height=1.6, mode=Mode.SUBTRACT)</code></pre>
+  <p><span>Tip</span>
+    <span>Hover or tap any line to see what it does.</span></p>
+</figure>
+
+
+
+<p>I had Gemini generate an interactive 3D view of the CAD model, where I could pull the console apart, inspect individual components and see how everything fit together. I spent quite a bit of time iterating on the design in this view.</p>
+<figure>
+  
+  <figcaption>Interactive 3D exploded CAD view: drag to orbit, use the Explode slider, or click any component to isolate it.</figcaption>
+</figure>
+
+<p>Before printing, I used GPT-6.2 Astra to review the CAD geometry. It caught a bunch of small mechanical issues: clearances around the micro-HDMI port, lid-closing tolerances, and rear latch alignment. It wasn't perfect and occasionally suggested things that weren't physically possible, but it still saved a lot of reprints.</p>
+<p><img alt="Black PETG lower base fresh off the build plate" src="https://simedw.com/2026/12/10/skiva-retro-console/images/ttp-base-print.jpg"></p>
+<h2 id="assembly-and-what-broke">Assembly and what broke</h2>
+<p>Putting it all together was fun. It was my first time using brass heat-set inserts, which turned out to be surprisingly easy once you've watched enough youtube videos.</p>
+
+
+<figure id="ttp-assembly-carousel">
+  <div>
+      <p><img src="https://simedw.com/2026/12/10/skiva-retro-console/images/ttp-heat-inserts.jpg" alt="Brass heat-set inserts melted into the black PETG base" loading="lazy"></p>
+      <p><img src="https://simedw.com/2026/12/10/skiva-retro-console/images/ttp-internals.jpg" alt="Raspberry Pi 5, cooling fan, and front USB-A panel mounts installed in the base" loading="lazy"></p>
+      <p><img src="https://simedw.com/2026/12/10/skiva-retro-console/images/ttp-top-leds.jpg" alt="White top shell showing the 12-LED token ring and three turntable bearings" loading="lazy"></p>
+    </div>
+  <figcaption>
+    <span>1 / 3 · Brass heat-set inserts melted into the black PETG base.</span>
+    <span>
+      
+      
+      
+    </span>
+  </figcaption>
+</figure>
+
+
+
+<p>A few things still didn't survive contact with reality:</p>
+<p><strong>Scrapping the motor.</strong> In the end I removed the turntable motor for v1. The O-ring idler had uneven drag, and despite countless reprints, I couldn't get it to spin smoothly. The motor mount also collided with the stiff front USB-A cable loops when closing the lid, and it was louder than I liked.</p>
+<p><strong>RF interference on the LEDs.</strong> Once the lid was closed, the 12-LED ring around the player token slot started cycling through random colours. Opening the lid would fix the problem. The culprit seemed to be the 13.56 MHz NFC reader sitting right next to it, interfering with the LED data signal.</p>
+<p>Since WS2812B LEDs remember their last colour, there's no reason to keep sending them the same data. Changing the Rust driver to only write to SPI when the pixel buffer actually changes fixed it completely.</p>
+<h2 id="printing-the-vinyls-and-tokens">Printing the vinyls and tokens</h2>
+<p>With the console closed up, I printed the multicoloured mini-vinyls and sculpted animal tokens (a cat and a dragon for the kids).</p>
+<p>Each disc has an internal circular pocket for a 25 mm NTAG215 coin tag. I pause the print at layer 13 (right before the first bridging layer closes the pocket), drop the tag in, and resume. Pro tip: put a tiny swipe of glue stick on the bottom of the tag first, or the part-cooling fan will blow it right out of the pocket when the print resumes.<sup id="fnref:1"><a href="#fn:1">1</a></sup></p>
+<p><img alt="Finished multicoloured mini-vinyls and sculpted cat and dragon player tokens" src="https://simedw.com/2026/12/10/skiva-retro-console/images/ttp-vinyls-tokens.jpg"></p>
+<h2 id="bill-of-materials">Bill of materials</h2>
+<p>Some of the components came in packs, so this is closer to what I spent than the actual cost of building a single console. I've got plenty of spare parts for v2.</p>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Qty</th>
+<th>Cost</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Raspberry Pi 5 (4 GB) + heatsink + 30 mm fan</td>
+<td>1</td>
+<td>~£100 ($130)</td>
+</tr>
+<tr>
+<td>USB-C power supply + micro-HDMI cable + microSD card</td>
+<td>1</td>
+<td>~£19 ($25)</td>
+</tr>
+<tr>
+<td>PN532 NFC reader modules (I2C)</td>
+<td>2</td>
+<td>£9.99 ($13)</td>
+</tr>
+<tr>
+<td>WS2812B 24-LED ring</td>
+<td>1</td>
+<td>£3.99 ($5)</td>
+</tr>
+<tr>
+<td>WS2812B 12-LED rings</td>
+<td>4</td>
+<td>£12.49 ($16)</td>
+</tr>
+<tr>
+<td>12 mm momentary push buttons</td>
+<td>6</td>
+<td>£6.49 ($8)</td>
+</tr>
+<tr>
+<td>Panel-mount USB-A extension cables</td>
+<td>2</td>
+<td>£8.99 ($12)</td>
+</tr>
+<tr>
+<td>25 mm NTAG215 NFC coin tags</td>
+<td>50</td>
+<td>£7.57 ($10)</td>
+</tr>
+<tr>
+<td>625ZZ bearings, 5×16×5 mm</td>
+<td>20</td>
+<td>£8.19 ($11)</td>
+</tr>
+<tr>
+<td>Brass heat-set inserts, screws, jumper wire, rubber feet</td>
+<td>-</td>
+<td>£28.57 ($37)</td>
+</tr>
+<tr>
+<td>PETG &amp; PLA filament (~350 g)</td>
+<td>-</td>
+<td>~£3 ($4)</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td></td>
+<td><strong>~£208 ($271)</strong><sup id="fnref:2"><a href="#fn:2">2</a></sup></td>
+</tr>
+</tbody>
+</table>
+<h2 id="conclusion">Conclusion</h2>
+<p>I'm really happy with v1 of this build, and the kids are loving it.</p>
+<p>For a long time I've felt empowered to build whatever software I could imagine, while the physical world always felt much harder to shape. </p>
+<p>With a 3D printer, a couple of LLMs to guide my hand, and cheap off-the-shelf electronics, that barrier feels mostly gone. </p>
+<p>I ordered most of the parts on Thursday, started building on Friday evening and had a working console by Sunday evening.</p>
+<p>I suspect I'll be spending quite a bit of time in front of this 3D printer.</p>
+<div>
+<hr>
+<ol>
+<li id="fn:1">
+<p>Learned this the hard way on the first Zelda disc.&nbsp;<a href="#fnref:1" title="Jump back to footnote 1 in the text">↩</a></p>
+</li>
+<li id="fn:2">
+<p>Dollar figures are at £1 = $1.30. The Pi, power supply, HDMI cable, and microSD are estimates; every other line is what I paid in December 2026. The spinning-platter experiment (N20 motor, DRV8833 drivers, O-rings, and IR sensors) added another £32.47 ($42).&nbsp;<a href="#fnref:2" title="Jump back to footnote 2 in the text">↩</a></p>
+</li>
+</ol>
+</div>
+        </div></div>

@@ -5,13 +5,97 @@ source: davidcel-is
 published: 2026-12-11T04:26:00Z
 updated: 2026-12-11T04:26:00Z
 first_seen: 2026-12-11T17:58:19.438938184Z
-content: feed
+content: extracted
 html: 2026-12-11-davidcel-is.html
 remote_preview:
   url: https://cdn.davidcel.is/blog/2131244082297043535.jpg
   alt: A shallow bowl with a dark orange and creamy orzo pasta topped with fried sage leaves
 ---
 
-made some orzo with a brown butter kabocha sauce and crispy sage, and it was good
+## About me
 
-![A shallow bowl with a dark orange and creamy orzo pasta topped with fried sage leaves](https://cdn.davidcel.is/blog/2131244082297043535.jpg)
+Hey there, I’m David! I’m a Senior Staff Engineer working on [FireHydrant](https://firehydrant.com/) (where I write APIs) out in Portland, Ore. (where I drink IPAs). I write about tech (rarely), [food](https://davidcel.is/pdx-food) (often), and whatever else is on my mind.
+
+## Work
+
+1. ![](https://davidcel.is/assets/freshworks-d98309ed.png)
+
+   Company
+
+   Freshworks
+
+   Role
+
+   Senior Staff Software Engineer
+
+   Date
+
+   2026 Now
+
+2. ![](https://davidcel.is/assets/firehydrant-f10f03a0.png)
+
+   Company
+
+   FireHydrant
+
+   Role
+
+   Principal Software Engineer
+
+   Date
+
+   2021 2026
+
+3. ![](https://davidcel.is/assets/stripe-b9ffc6e2.png)
+
+   Company
+
+   Stripe
+
+   Role
+
+   Staff Software Engineer
+
+   Date
+
+   2019 2021
+
+4. ![](https://davidcel.is/assets/hashicorp-152c7b63.png)
+
+   Company
+
+   HashiCorp
+
+   Role
+
+   Senior Software Engineer
+
+   Date
+
+   2017 2019
+
+5. ![](https://davidcel.is/assets/github-cb9c8529.png)
+
+   Company
+
+   GitHub
+
+   Role
+
+   Software Engineer
+
+   Date
+
+   2016 2017
+
+[Download CV](https://davidcel.is/cv.pdf)
+
+## Follow me
+
+- [Mastodon](https://xoxo.zone/@davidcelis)
+- [Bluesky](https://bsky.app/profile/davidcel.is)
+- [GitHub](https://github.com/davidcelis)
+- [Instagram](https://instagram.com/davidcelis)
+- [RSS Feeds](https://davidcel.is/feeds)
+
+\\ No newline at end of file
