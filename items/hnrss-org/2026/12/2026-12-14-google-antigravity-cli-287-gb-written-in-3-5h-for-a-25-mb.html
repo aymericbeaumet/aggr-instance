@@ -1,0 +1,700 @@
+<div id="readability-page-1" class="page"><div data-testid="issue-viewer-comments-container" data-telemetry-action="issues.conversation.region"><h2 id="_R_c7dmjmm5_">Activity</h2><ol id="issue-timeline" data-testid="issue-timeline-container" aria-labelledby="_R_c7dmjmm5_" role="list"><li data-timeline-event-id="LE_lADOScoSV88AAAABgbEaHM8AAAAIgwW68w" data-highlighted-event="false" data-testid="timeline-row-border-LE_lADOScoSV88AAAABgbEaHM8AAAAIgwW68w" data-wrapper-timeline-id="LE_lADOScoSV88AAAABgbEaHM8AAAAIgwW68w"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABuRvQiA"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByT3ctQ"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByT3ctQ" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByT3ctQ" data-highlighted-event="false"><p dir="auto">Still reproduces on <strong>Antigravity CLI (<code>agy</code>) / Language Server <code>1.5.30</code></strong> (Linux / Termux aarch64).</p>
+<h3 dir="auto">Repro &amp; measurements (<code>/proc/&lt;ls_pid&gt;/io</code>)</h3>
+<p dir="auto">Emitted 200 KB of stdout once, then printed 8 bytes/sec for 5 seconds (<strong>40 bytes</strong> of new output total):</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Mode</th>
+<th><code>wchar</code> delta</th>
+<th><code>write_bytes</code> delta (actual disk I/O)</th>
+<th>Conversation <code>-wal</code> delta</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Synchronous (5s)</td>
+<td>696,756 B (136.1 KB/s)</td>
+<td>589,824 B (115.2 KB/s)</td>
+<td>+590,256 B</td>
+</tr>
+<tr>
+<td>Backgrounded task (5s)</td>
+<td>3,148,052 B (<strong>614.9 KB/s</strong>)</td>
+<td>2,781,184 B (<strong>543.2 KB/s</strong>)</td>
+<td>+1,606,808 B</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<ul dir="auto">
+<li>For <strong>40 bytes</strong> of new output in a background task, the language server wrote <strong>2.78 MB</strong> to disk (~70,000× write amplification), rewriting the ~205 KB <code>.system_generated/tasks/task-*.log</code> on every progress tick alongside heavy 32 KB-page WAL writes (tracked separately in <span><a data-error-text="Failed to load title" data-id="6295338719" data-permission-text="Title is private" data-url="https://github.com/google-antigravity/antigravity-cli/issues/1486" data-hovercard-type="issue" data-hovercard-url="/google-antigravity/antigravity-cli/issues/1486/hovercard" href="https://github.com/google-antigravity/antigravity-cli/issues/1486">[Bug]: Conversation SQLite writes ~80x its data to the WAL (32 KB pages, many small commits, status/type indexes rewritten every commit)<span>&nbsp;#1486</span></a></span>).</li>
+<li>This is particularly rough on mobile/embedded flash storage (UFS/eMMC) as well as desktop SSDs. Append-only writes for task logs would eliminate the full-file rewrite amplification.</li>
+</ul></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByUWuXA"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByUWuXA" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByUWuXA" data-highlighted-event="false"><p dir="auto">Confirmed on agy 1.5.30, Linux x86_64.</p>
+<p dir="auto">Controlled repro (isolating <code>LogProgress</code> from the WAL amplification in <a data-error-text="Failed to load title" data-id="6295338719" data-permission-text="Title is private" data-url="https://github.com/google-antigravity/antigravity-cli/issues/1486" data-hovercard-type="issue" data-hovercard-url="/google-antigravity/antigravity-cli/issues/1486/hovercard" href="https://github.com/google-antigravity/antigravity-cli/issues/1486">#1486</a>):</p>
+<ul dir="auto">
+<li>Command: print a ~4.04 MB burst (40,000 × 101-byte lines, flushed), then print <code>B\n</code> (2 bytes) once per second for 20 s.</li>
+<li>Sampled the new <code>task-*.log</code> size and summed <code>/proc/&lt;pid&gt;/io</code> <code>write_bytes</code> over the agy process tree every 0.5 s.</li>
+</ul>
+<p dir="auto">Once the log reached 4,080,036 bytes it grew by only +6 bytes per ~2.2 s interval (the trickle), but <code>write_bytes</code> kept rising at the full log size per second:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>interval</th>
+<th>Δ log size</th>
+<th>Δ <code>write_bytes</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>22.8 s → 25.0 s</td>
+<td>+6 B</td>
+<td>+9,052,160 B</td>
+</tr>
+<tr>
+<td>25.0 s → 27.2 s</td>
+<td>+6 B</td>
+<td>+8,630,272 B</td>
+</tr>
+<tr>
+<td>27.2 s → 29.4 s</td>
+<td>+6 B</td>
+<td>+8,724,480 B</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">Steady-state slope is 3.9–4.1 MB/s ≈ log size × 1/s — exactly one full-file rewrite per second while output changes. Append-only writes would predict ~2 B/s during the trickle phase.</p></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByYkzng"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByYkzng" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByYkzng" data-highlighted-event="false"><p dir="auto">Confirmed still reproducible on <strong>Windows 11 x64</strong> with <strong><code>agy.exe 1.5.30</code></strong> (running in <code>agy acp</code> mode).</p>
+<h3 dir="auto">Environment</h3>
+<ul dir="auto">
+<li><strong>OS:</strong> Microsoft Windows 11 Pro (<code>10.0.26200</code>, 64-bit)</li>
+<li><strong>Binary:</strong> <code>agy.exe 1.5.30</code> (<code>win32-x64</code>, <code>agy acp</code> mode)</li>
+</ul>
+<h3 dir="auto">Controlled Repro</h3>
+<p dir="auto">Ran a background task that emitted a single <code>512 KB</code> burst (<code>512</code> lines of <code>1024</code> bytes), then printed one ~45-byte line per second for 6 seconds (final <code>.system_generated/tasks/task-*.log</code> size: <code>525 KB</code>). Sampled <code>Win32_Process.WriteTransferCount</code> on the parent <code>agy.exe</code> process on each 1-second tick:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Tick (1s interval)</th>
+<th>New stdout emitted</th>
+<th>Cumulative <code>agy.exe</code> <code>WriteTransferCount</code> delta</th>
+<th>Delta vs previous tick</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tick 1</td>
+<td>~512 KB burst + 45 B</td>
+<td>+1,297.3 KB</td>
+<td>+1,297.3 KB</td>
+</tr>
+<tr>
+<td>Tick 2</td>
+<td>~45 B</td>
+<td>+2,258.7 KB</td>
+<td><strong>+961.4 KB</strong></td>
+</tr>
+<tr>
+<td>Tick 3</td>
+<td>~45 B</td>
+<td>+3,220.2 KB</td>
+<td><strong>+961.5 KB</strong></td>
+</tr>
+<tr>
+<td>Tick 4</td>
+<td>~45 B</td>
+<td>+4,181.7 KB</td>
+<td><strong>+961.5 KB</strong></td>
+</tr>
+<tr>
+<td>Tick 5</td>
+<td>~45 B</td>
+<td>+5,432.2 KB</td>
+<td><strong>+1,250.5 KB</strong></td>
+</tr>
+<tr>
+<td>Tick 6</td>
+<td>~45 B</td>
+<td>+8,542.1 KB</td>
+<td>+3,109.9 KB</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto"><em>(Note: on Windows, <code>WriteTransferCount</code> counts file + pipe/IPC writes combined, which matches rewriting the full <code>525 KB</code> <code>task-*.log</code> on each 1-second progress tick alongside conversation DB/WAL and ACP stream writes.)</em></p>
+<h3 dir="auto">Minimal PowerShell Repro (run as a backgrounded task)</h3>
+<div dir="auto" data-snippet-clipboard-copy-content="$agyPid = (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agy.exe' } | Sort-Object CreationDate -Descending | Select-Object -First 1).ProcessId
+$w0 = (Get-CimInstance Win32_Process -Filter &quot;ProcessId=$agyPid&quot;).WriteTransferCount
+$chunk = &quot;X&quot; * 1024
+for ($i = 0; $i -lt 512; $i++) { Write-Output $chunk }
+for ($s = 1; $s -le 6; $s++) {
+    Start-Sleep -Seconds 1
+    $ws = (Get-CimInstance Win32_Process -Filter &quot;ProcessId=$agyPid&quot;).WriteTransferCount
+    Write-Output &quot;TICK $s | agy WriteTransfer delta = $([math]::Round(($ws - $w0) / 1KB, 1)) KB&quot;
+}"><pre><code data-language="powershell">$agyPid = (Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'agy.exe' } | Sort-Object CreationDate -Descending | Select-Object -First 1).ProcessId
+$w0 = (Get-CimInstance Win32_Process -Filter "ProcessId=$agyPid").WriteTransferCount
+$chunk = "X" * 1024
+for ($i = 0; $i -lt 512; $i++) { Write-Output $chunk }
+for ($s = 1; $s -le 6; $s++) {
+    Start-Sleep -Seconds 1
+    $ws = (Get-CimInstance Win32_Process -Filter "ProcessId=$agyPid").WriteTransferCount
+    Write-Output "TICK $s | agy WriteTransfer delta = $([math]::Round(($ws - $w0) / 1KB, 1)) KB"
+}</code></pre></div>
+<h3 dir="auto">Expected Behavior</h3>
+<p dir="auto">Append only newly produced bytes (<code>FILE_APPEND_DATA</code> / <code>O_APPEND</code>) to <code>task-*.log</code> instead of truncating and rewriting the full accumulated buffer every second, and ideally enforce a configurable max task-log size cap so long-running or verbose commands cannot cause quadratic SSD write amplification.</p></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByaLmfw"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABycBcRw"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAABycBcRw" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAABycBcRw" data-highlighted-event="false"><p dir="auto">Device-level numbers for this, since the Linux figures above are all <code>/proc/&lt;pid&gt;/io</code>: the rewrites do reach the disk. <code>cancelled_write_bytes</code> stays at 0, and only filesystem compression reduces what lands on flash.</p>
+<p dir="auto"><strong>Setup:</strong> agy 1.5.30, Linux 7.3.8 x86_64, btrfs (<code>compress=zstd:1</code>) on dm-crypt on NVMe. Same shape as the repro above: headless <code>agy -p</code> starts a background command that prints a 4.04 MB burst (40,000 lines of 101 bytes), then <code>B\n</code> once a second for 20 s. Every 0.25 s I sampled:</p>
+<ul dir="auto">
+<li><code>write_bytes</code> and <code>cancelled_write_bytes</code>, summed over every process in agy's cgroup (agy ran in its own systemd scope);</li>
+<li>sectors written from <code>/sys/block/nvme0n1/stat</code>. That is the whole disk, so each run has an idle baseline before it as a noise floor;</li>
+<li>the task log's size and inode.</li>
+</ul>
+<p dir="auto"><strong>Trickle window</strong> (the log is already 4.08 MB and gains 60 bytes over the whole window):</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Run</th>
+<th>Log growth</th>
+<th>agy <code>write_bytes</code></th>
+<th><code>cancelled_write_bytes</code></th>
+<th>Written to the NVMe</th>
+<th>Idle floor</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1: burst is random base64 (zstd ratio 0.75)</td>
+<td>+60 B in 22.1 s</td>
+<td>+88.9 MiB (4.01 MiB/s)</td>
+<td>0</td>
+<td>+69.1 MiB (3.12 MiB/s)</td>
+<td>0.09 MiB/s</td>
+</tr>
+<tr>
+<td>2: burst is identical lines (zstd ratio 0.007)</td>
+<td>+60 B in 22.9 s</td>
+<td>+88.2 MiB (3.85 MiB/s)</td>
+<td>0</td>
+<td>+2.6 MiB (0.11 MiB/s)</td>
+<td>0.03 MiB/s</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto"><strong>Whole run plus the 75 s after agy exited, net of the idle floor:</strong></p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Run</th>
+<th>agy <code>write_bytes</code></th>
+<th>Written to the NVMe</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>100.5 MiB</td>
+<td>78.7 MiB (78%)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>99.7 MiB</td>
+<td>26.6 MiB (27%)</td>
+</tr>
+<tr>
+<td>Control, no agy</td>
+<td>88.8 MiB</td>
+<td>11.4 MiB (13%)</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">The control is a script that truncates and rewrites the same 4.08 MB compressible file once a second for 22 s, with no fsync. Its <code>cancelled_write_bytes</code> is also 0, so btrfs writes out every rewrite on its own; agy does not need to fsync for this to cost real writes.</p>
+<p dir="auto"><strong>What this adds:</strong></p>
+<ul dir="auto">
+<li>The <code>write_bytes</code> figures in this thread are not a page-cache artefact. With output that does not compress, about 78% of them reached the device, at one full log per second.</li>
+<li>In run 2 the data cost a steady 1/32 of the log per rewrite, which is the btrfs minimum (a compressed 128 KiB extent takes at least 4 KiB). The control shows two more bursts of 5 to 7 MiB about 30 s apart on top of that, which I take to be btrfs commits.</li>
+<li>Run 2 wrote about 15 MiB more than the control, most of it in one burst within 15 s of agy exiting. I did not attribute that.</li>
+<li>I did not measure a filesystem without compression. I would expect run 1's ratio there for any output.</li>
+</ul>
+<p dir="auto">The log itself was the same inode throughout and only ever grew by those 60 bytes.</p></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByfTETA"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByhNhyw"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByhNhyw" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByhNhyw" data-highlighted-event="false"><p dir="auto">Still reproducible on <strong>macOS (Apple Silicon, arm64)</strong> in <strong><code>agy 1.5.27</code> (<code>agy acp</code> mode)</strong>, and the exact same implementation is still present in <strong><code>Antigravity.app 2.40.0</code> (<code>language_server</code>)</strong>.</p>
+<h3 dir="auto">Controlled Repro (<code>agy 1.5.27</code>, <code>proc_pid_rusage</code>)</h3>
+<p dir="auto">Ran a background task emitting a <code>1 MB</code> initial burst, followed by 7 ticks of <code>+50 KB</code> every ~1.2 s (<code>+350 KB</code> net growth, same inode throughout):</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Tick</th>
+<th><code>task-*.log</code> size</th>
+<th>Net new output</th>
+<th><code>agy</code> Δ <code>ri_diskio_byteswritten</code> (physical)</th>
+<th><code>agy</code> Δ <code>ri_logical_writes</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2</td>
+<td>1,075.1 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,076 KB</strong></td>
+<td>+1,624 KB</td>
+</tr>
+<tr>
+<td>3</td>
+<td>1,125.1 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,128 KB</strong></td>
+<td>+1,884 KB</td>
+</tr>
+<tr>
+<td>4</td>
+<td>1,175.2 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,176 KB</strong></td>
+<td>+1,696 KB</td>
+</tr>
+<tr>
+<td>5</td>
+<td>1,225.2 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,228 KB</strong></td>
+<td>+1,744 KB</td>
+</tr>
+<tr>
+<td>6</td>
+<td>1,275.3 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,276 KB</strong></td>
+<td>+1,800 KB</td>
+</tr>
+<tr>
+<td>7</td>
+<td>1,325.3 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,328 KB</strong></td>
+<td>+1,856 KB</td>
+</tr>
+<tr>
+<td>8</td>
+<td>1,375.4 KB</td>
+<td>+50 KB</td>
+<td><strong>+1,376 KB</strong></td>
+<td>+2,020 KB</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">For <strong>350 KB</strong> of incremental output across 7 ticks, <code>agy</code> triggered <strong>8,588 KB</strong> of physical disk writes (<del><strong>24.5×</strong>) and <strong>12,624 KB</strong> of logical writes (</del><strong>36×</strong>), matching a 1:1 full-file rewrite on every tick.</p>
+<h3 dir="auto">Root Cause Confirmed in Both <code>agy 1.5.27</code> and <code>Antigravity.app 2.40.0</code></h3>
+<p dir="auto">Inspecting <code>google3/third_party/gemini_coder/framework/task/task.(*taskImpl).LogProgress</code> in both binaries shows the identical 544-byte routine:</p>
+<ul dir="auto">
+<li>Overwrite branch: converts buffer and calls <code>fs.Path.WriteFile</code> (full rewrite).</li>
+<li>Non-overwrite branch: calls <code>fs.Path.ReadFile</code> -&gt; <code>runtime.growslice</code> + <code>runtime.memmove</code> -&gt; <code>fs.Path.WriteFile</code> (still reads and rewrites the entire file from byte 0).</li>
+</ul>
+<p dir="auto">Neither branch uses incremental <code>O_APPEND</code> writes.</p>
+<h3 dir="auto">Real-World SSD Impact</h3>
+<ul dir="auto">
+<li>On a 1 TB Apple NVMe SSD (<code>APPLE SSD AP1024Z</code>), SMART already reports <strong>79.17 TB</strong> written in just <strong>558 Power On Hours</strong> (5% Percentage Used).</li>
+<li>Found a historical <code>.system_generated/tasks/task-*.log</code> on disk that grew to <strong>534 MB</strong> over a 3h15m run, alongside multiple 20–60 MB task logs.</li>
+</ul>
+<h3 dir="auto">Suggested Fix</h3>
+<ol dir="auto">
+<li>Open/write <code>task-*.log</code> incrementally with <code>O_APPEND</code> (writing only new delta bytes) instead of <code>ReadFile</code>/<code>WriteFile</code> full-file rewrites.</li>
+<li>Add a configurable per-task log size cap (or ring/head+tail truncation) so runaway commands cannot cause unbounded disk growth and quadratic SSD wear.</li>
+</ol></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByhd_3A"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByhd_3A" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByhd_3A" data-highlighted-event="false"><p dir="auto">Confirmed still reproducing on <strong>Windows 11 Pro x64 (Build 26200, NTFS)</strong> with <strong>Antigravity Desktop <code>2.40.0</code></strong> (<code>version</code> file <code>44.9.1</code>, standalone <code>language_server.exe</code> <code>230,495,896 B</code>, built <code>2026-12-11</code>, launched with <code>--standalone --override_ide_name antigravity --subclient_type hub --override_ide_version 2.40.0</code>).</p>
+<h3 dir="auto">Controlled Repro 1 — Isolating <code>task-*.log</code> Rewrites (<code>Win32_Process.WriteTransferCount</code>)</h3>
+<p dir="auto">Ran a background <code>run_command</code> (<code>WaitMsBeforeAsync=500</code>) that slept <code>1.2 s</code> (to ensure backgrounding), emitted a single <code>2,097,152 B</code> (<code>2.00 MiB</code>, <code>2048 × 1024 B</code>) burst to stdout, waited <code>2 s</code>, then emitted <code>TICK_1</code>..<code>TICK_6</code> (<code>8 B</code> each = <code>48 B</code> total) every <code>1.5 s</code>. Sampled <code>language_server.exe</code> <code>WriteTransferCount</code> / <code>WriteOperationCount</code>, active conversation <code>.db-wal</code> size, and <code>task-*.log</code> size on each tick:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Step</th>
+<th><code>task-*.log</code> size</th>
+<th>Δ new stdout</th>
+<th><code>language_server.exe</code> <code>WriteTransferCount</code></th>
+<th>Δ write bytes</th>
+<th>Active <code>.db-wal</code> size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>t0_bg</code> (backgrounded)</td>
+<td>0 B</td>
+<td>—</td>
+<td>507,527,368 B</td>
+<td>—</td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>t1_after_2MB</code></td>
+<td>2,097,152 B</td>
+<td>+2,097,152 B</td>
+<td>510,215,160 B</td>
+<td>+2,687,792 B</td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>tick_1</code></td>
+<td>2,097,160 B</td>
+<td><strong>+8 B</strong></td>
+<td>512,738,852 B</td>
+<td><strong>+2,523,692 B</strong></td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>tick_2</code></td>
+<td>2,097,168 B</td>
+<td><strong>+8 B</strong></td>
+<td>517,426,496 B</td>
+<td><strong>+4,687,644 B</strong></td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>tick_3</code></td>
+<td>2,097,176 B</td>
+<td><strong>+8 B</strong></td>
+<td>519,753,216 B</td>
+<td><strong>+2,326,720 B</strong></td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>tick_4</code></td>
+<td>2,097,184 B</td>
+<td><strong>+8 B</strong></td>
+<td>522,277,124 B</td>
+<td><strong>+2,523,908 B</strong></td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>tick_5</code></td>
+<td>2,097,192 B</td>
+<td><strong>+8 B</strong></td>
+<td>524,603,860 B</td>
+<td><strong>+2,326,736 B</strong></td>
+<td>32,988,784 B</td>
+</tr>
+<tr>
+<td><code>tick_6</code></td>
+<td>2,097,200 B</td>
+<td><strong>+8 B</strong></td>
+<td>526,930,604 B</td>
+<td><strong>+2,326,744 B</strong></td>
+<td>32,988,784 B</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto"><strong>Key findings:</strong></p>
+<ul dir="auto">
+<li>Adding <strong>48 B</strong> of new output across 6 ticks caused <strong><code>16,715,444 B</code> (<code>15.94 MiB</code>)</strong> of writes by <code>language_server.exe</code> (<strong>~348,000× write amplification</strong>).</li>
+<li>Active <code>.db-wal</code> stayed constant (<code>32,988,784 B</code>) throughout the 6 ticks, and <code>Antigravity.exe</code> renderer <code>ReadTransferCount</code> remained flat (<code>12.26 MB</code>), ruling out both SQLite WAL churn (<span><a data-error-text="Failed to load title" data-id="6295338719" data-permission-text="Title is private" data-url="https://github.com/google-antigravity/antigravity-cli/issues/1486" data-hovercard-type="issue" data-hovercard-url="/google-antigravity/antigravity-cli/issues/1486/hovercard" href="https://github.com/google-antigravity/antigravity-cli/issues/1486">[Bug]: Conversation SQLite writes ~80x its data to the WAL (32 KB pages, many small commits, status/type indexes rewritten every commit)<span>&nbsp;#1486</span></a></span>) and IPC traffic as the source.</li>
+<li>Per-tick write deltas track <code>task-*.log</code> size <strong>to the exact byte</strong>: <code>tick_3 → tick_5 → tick_6</code> deltas (<code>2,326,720 → 2,326,736 → 2,326,744 B</code>) grow by <code>+16 B</code> and <code>+8 B</code>, matching <code>task-*.log</code> (<code>2,097,176 → 2,097,192 → 2,097,200 B</code>).</li>
+</ul>
+<h3 dir="auto">Controlled Repro 2 — <code>FileSystemWatcher</code> Confirmation</h3>
+<p dir="auto">Watching <code>%USERPROFILE%\.gemini\antigravity\brain\&lt;cid&gt;</code> during a second <code>1,048,576 B</code> burst + 3 × <code>8 B</code> ticks confirmed:</p>
+<ol dir="auto">
+<li><code>.system_generated\tasks\task-*.log</code> receives repeated in-place <code>Changed</code> overwrites (no temp-file rename).</li>
+<li>Each progress tick also rewrites/touches <code>.system_generated\logs\transcript.jsonl</code> (<code>229,086 B</code> — matching the <code>~229.5 KB</code> overhead above <code>task-*.log</code> seen on every tick in Repro 1), <code>transcript_full.jsonl</code>, and <code>chunks/transcript*/0000000*.jsonl</code>.</li>
+</ol>
+<h3 dir="auto">Real-World Exposure on This Workstation</h3>
+<p dir="auto">Scanning <code>%USERPROFILE%\.gemini\antigravity\brain\*\.system_generated\tasks\task-*.log</code>: <code>1,109</code> brain dirs, <code>11,481</code> task logs (<code>352.84 MB</code> total), with <strong>27 logs ≥ 1 MB</strong> and <strong>11 logs ≥ 5 MB</strong> (peak <strong>32.55 MB</strong>). Any daemon or verbose build/search that ticks 1/sec at those sizes immediately sustains tens of GB/hour of SSD writes on NTFS.</p>
+<h3 dir="auto">Suggested Fix</h3>
+<ol dir="auto">
+<li>Open <code>task-*.log</code> in append-only mode (<code>O_APPEND</code>) and write only newly arrived bytes (with a configurable max byte/tail cap for runaway commands).</li>
+<li>Avoid rewriting <code>transcript*.jsonl</code> on every background task progress tick.</li>
+</ol></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByisVPQ"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByisVPQ" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByisVPQ" data-highlighted-event="false"><h3 dir="auto">Confirmed on macOS Apple Silicon — agy 1.5.30 (syscall-level evidence)</h3>
+<p dir="auto">I can confirm that this issue is still reproducible on Antigravity CLI 1.5.30 during normal usage on macOS.</p>
+<h4 dir="auto">Environment</h4>
+<ul dir="auto">
+<li>Platform: macOS, Apple Silicon (arm64)</li>
+<li>Antigravity CLI and Language Server: 1.5.30</li>
+<li>Mode: Interactive CLI</li>
+<li>Monitoring: macOS <code>fs_usage</code>, <code>kqueue</code>, and <code>proc_pid_rusage</code></li>
+</ul>
+<p dir="auto">This was observed during a real background command. No synthetic workload or stress test was used.</p>
+<h4 dir="auto">Observed behavior</h4>
+<p dir="auto">The CLI repeatedly opens the same background task log with <code>O_TRUNC</code> and writes the entire accumulated output again.</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Previous file size</th>
+<th>New output</th>
+<th>Actual write request</th>
+<th>Starting offset</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0 B</td>
+<td>134 B</td>
+<td>134 B</td>
+<td>0</td>
+</tr>
+<tr>
+<td>134 B</td>
+<td>0 B</td>
+<td>134 B</td>
+<td>0</td>
+</tr>
+<tr>
+<td>134 B</td>
+<td>172 B</td>
+<td>306 B</td>
+<td>0</td>
+</tr>
+<tr>
+<td>306 B</td>
+<td>174 B</td>
+<td>480 B</td>
+<td>0</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">Notably, the initial 134-byte output was written twice, approximately 10 ms apart, with no net increase in file size.</p>
+<h4 dir="auto">Sanitized syscall trace</h4>
+<div data-snippet-clipboard-copy-content="open   F=76 (_WC_T______X___)  &lt;task-log&gt;
+write  F=76 B=0x86
+close  F=76
+
+open   F=76 (_WC_T______X___)  &lt;task-log&gt;
+write  F=76 B=0x86
+close  F=76
+
+open   F=29 (_WC_T______X___)  &lt;task-log&gt;
+write  F=29 B=0x132
+close  F=29
+
+open   F=29 (_WC_T______X___)  &lt;task-log&gt;
+write  F=29 B=0x1e0
+close  F=29"><pre><code>open   F=76 (_WC_T______X___)  &lt;task-log&gt;
+write  F=76 B=0x86
+close  F=76
+
+open   F=76 (_WC_T______X___)  &lt;task-log&gt;
+write  F=76 B=0x86
+close  F=76
+
+open   F=29 (_WC_T______X___)  &lt;task-log&gt;
+write  F=29 B=0x132
+close  F=29
+
+open   F=29 (_WC_T______X___)  &lt;task-log&gt;
+write  F=29 B=0x1e0
+close  F=29
+</code></pre></div>
+<p dir="auto">The <code>T</code> flag indicates <code>O_TRUNC</code>. The append flag is absent. Starting offsets were inferred from the fresh truncate-mode opens followed by writes without intervening seeks.</p>
+<p dir="auto">The file retained the same inode throughout observation. SHA-256 prefix verification confirmed that previously accumulated content was preserved across updates.</p>
+<h4 dir="auto">Measured write amplification</h4>
+<ul dir="auto">
+<li>Final file size during syscall tracing: <strong>480 bytes</strong></li>
+<li>Cumulative non-empty write requests: <strong>1,054 bytes</strong></li>
+<li>Application-level write amplification: <strong>2.20×</strong></li>
+<li>Four associated 4 KiB <code>WrData</code> events were observed.</li>
+</ul>
+<p dir="auto">Process-wide disk write counters also increased by 4 KiB around each of the two incremental output updates. These counters include other process activity and should not be interpreted as exclusively attributable to the task log.</p>
+<h4 dir="auto">Expected behavior</h4>
+<ul dir="auto">
+<li>Append only newly generated output.</li>
+<li>Avoid rewriting unchanged content.</li>
+<li>Preserve existing synchronization and recovery guarantees.</li>
+<li>Keep cumulative log writes approximately proportional to the amount of generated output.</li>
+</ul>
+<p dir="auto">Repeatedly rewriting accumulated output can cause quadratic write amplification under frequent incremental updates, particularly for long-running background commands.</p>
+<p dir="auto">This confirms that the issue persists on macOS with CLI 1.5.30, even with relatively small logs and ordinary background tasks.</p></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABylHZoA"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByl9hEA"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABymIw-g"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABym1_jA"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAABym1_jA" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAABym1_jA" data-highlighted-event="false"><p dir="auto">Confirming this issue is still reproducible on the latest <strong><code>agy 1.5.30</code></strong> + <strong><code>antigravity-hub-server</code> <code>language_server 2.40.0</code></strong> (Linux x64, Hub mode).</p>
+<h3 dir="auto">Environment</h3>
+<ul dir="auto">
+<li><strong>OS:</strong> Ubuntu Linux (<code>6.8.0-142-generic</code>, <code>x86_64</code>), <code>ext4</code> on NVMe SSD</li>
+<li><strong>Antigravity CLI:</strong> <code>agy 1.5.30</code></li>
+<li><strong>Language Server:</strong> <code>antigravity-hub-server</code> <code>2.40.0-x64</code> (<code>--standalone --subclient_type hub --override_ide_version 2.40.0</code>)</li>
+</ul>
+<h3 dir="auto">Controlled Reproduction &amp; Measurements</h3>
+<ol dir="auto">
+<li><strong>4s idle baseline</strong> (<code>/proc/&lt;ls_pid&gt;/io</code>):
+<ul dir="auto">
+<li><code>write_bytes</code>: <code>299,008 B</code> (<code>0.071 MiB/s</code> / <code>0.075 MB/s</code>)</li>
+<li><code>cancelled_write_bytes</code>: <code>0 B</code></li>
+</ul>
+</li>
+<li><strong>Test workload</strong>:
+<ul dir="auto">
+<li>Started a background command that wrote <code>10 MiB</code> (<code>10,496,000 B</code> on disk after PTY <code>\r\n</code>), paused <code>20 s</code> to settle, then emitted <code>2 B/s</code> (<code>x\n</code>, <code>3 B/s</code> in PTY) for <code>15 s</code>.</li>
+</ul>
+</li>
+<li><strong>10.0005s sampling during the trickle phase</strong> (<code>1 ms</code> <code>stat</code> polling on <code>task-*.log</code> — <code>9,104</code> polls — plus <code>/proc/&lt;ls_pid&gt;/io</code> and <code>/sys/block/nvme0n1/stat</code>):</li>
+</ol>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Metric</th>
+<th>10s Measurement</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Actual file size delta</td>
+<td><strong><code>+30 B</code></strong> (<code>10,496,003</code> -&gt; <code>10,496,033</code>, <code>3.00 B/s</code>)</td>
+</tr>
+<tr>
+<td><code>st_size == 0</code> (<code>O_TRUNC</code>) episodes</td>
+<td><strong><code>10</code></strong> (<strong><code>1.00 / s</code></strong>, <code>17</code> zero-size poll hits; each rewrite took ~<code>8.5 ms</code> from <code>0</code> to <code>10.50 MB</code>)</td>
+</tr>
+<tr>
+<td><code>inode</code> changes</td>
+<td><strong><code>0</code></strong> (in-place truncate &amp; rewrite)</td>
+</tr>
+<tr>
+<td><code>language_server</code> <code>write_bytes</code> delta</td>
+<td><strong><code>156,524,544 B</code></strong> (<code>14.93 MiB/s</code>; net <strong><code>14.86 MiB/s</code></strong> / <code>15.58 MB/s</code> minus idle baseline)</td>
+</tr>
+<tr>
+<td><code>language_server</code> <code>wchar</code> delta</td>
+<td><strong><code>175,900,769 B</code></strong> (<code>16.77 MiB/s</code>)</td>
+</tr>
+<tr>
+<td>NVMe block device physical writes (<code>/sys/block/nvme0n1/stat</code>)</td>
+<td><strong><code>157,495,296 B</code></strong> (<code>15.02 MiB/s</code> — confirms physical SSD writes, not just page cache)</td>
+</tr>
+<tr>
+<td>Effective write amplification</td>
+<td><strong>~5.19M×</strong> over the 10s window (~<strong>3.50M×</strong> per individual <code>10.50 MB</code> full rewrite for each <code>3 B</code> line; steady-state seconds were <code>10.7–12.2 MB/s</code> with one extra state-write spike around <code>t=2..3s</code>)</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<h3 dir="auto">Real-World Process IO Snapshot</h3>
+<p dir="auto">On the same <code>language_server</code> (<code>2.40.0</code>) instance after only <code>6h 54m</code> of normal uptime, <code>/proc/&lt;pid&gt;/io</code> already showed:</p>
+<ul dir="auto">
+<li><code>wchar</code>: <code>38.95 GiB</code></li>
+<li><code>write_bytes</code>: <code>26.21 GiB</code></li>
+<li><code>cancelled_write_bytes</code>: <strong><code>183.79 GiB</code></strong></li>
+</ul>
+<p dir="auto">Any long-running background task (dev servers, watchers, log tails) whose <code>task-*.log</code> grows to tens of MB causes sustained tens-of-MB/s physical SSD wear on every small output tick. Please prioritize switching <code>task-*.log</code> persistence to append-only incremental writes.</p></div></li><li data-timeline-event-id="AE_lADOScoSV88AAAABgbEaHM8AAAAJJSUKsg" data-highlighted-event="false" data-testid="timeline-row-border-AE_lADOScoSV88AAAABgbEaHM8AAAAJJSUKsg" data-wrapper-timeline-id="AE_lADOScoSV88AAAABgbEaHM8AAAAJJSUKsg"><div><p><span>self-assigned this</span></p><a data-component="Link" href="https://github.com/google-antigravity/antigravity-cli/issues/1641#event-39277890226"><relative-time data-component="RelativeTime">on Dec 14, 2026</relative-time></a></div></li><li data-timeline-event-id="LE_lADOScoSV88AAAABgbEaHM8AAAAJJSU1zw" data-highlighted-event="false" data-testid="timeline-row-border-LE_lADOScoSV88AAAABgbEaHM8AAAAJJSU1zw" data-wrapper-timeline-id="LE_lADOScoSV88AAAABgbEaHM8AAAAJJSU1zw"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByujeFA"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABywoFrQ"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAABywoFrQ" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAABywoFrQ" data-highlighted-event="false"><p dir="auto">Confirmed still reproducible on <strong>Antigravity Desktop (<code>language_server</code>, <code>--override_ide_version 2.39.0</code>, bundled <code>agy 1.5.29</code>)</strong> on <strong>Fedora 45 (Linux <code>7.3.8-300.fc45.x86_64</code>)</strong>.</p>
+<h3 dir="auto">Controlled Repro</h3>
+<p dir="auto">Ran a backgrounded <code>run_command</code> task (<code>WaitMsBeforeAsync: 500</code>) that emitted a single ~1.01 MB burst (<code>10,000</code> × 100-byte lines, flushed), waited 1.5 s, and then emitted 6 small lines (1 per second, <strong>+736 bytes</strong> total added to <code>task-2608.log</code>). Sampled the task log's <code>st_size</code>/<code>st_ino</code> every 5 ms and <code>/proc/&lt;language_server_pid&gt;/io</code> (<code>wchar</code>, <code>write_bytes</code>) after each 1-second tick:</p>
+<ul dir="auto">
+<li>Task log: <code>.system_generated/tasks/task-2608.log</code> (constant inode <code>1253896</code>, initial size <code>1,010,000 B</code>)</li>
+</ul>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Tick (1 s)</th>
+<th><code>task-*.log</code> size</th>
+<th>Δ log size</th>
+<th>Min size seen (5 ms poll)</th>
+<th><code>language_server</code> Δ <code>wchar</code></th>
+<th><code>language_server</code> Δ <code>write_bytes</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Tick 1</td>
+<td>1,010,073 B</td>
+<td>+73 B</td>
+<td>1,010,000 B</td>
+<td>+1,488,290 B</td>
+<td>+1,540,096 B</td>
+</tr>
+<tr>
+<td>Tick 2</td>
+<td>1,010,206 B</td>
+<td>+133 B</td>
+<td>1,010,073 B</td>
+<td>+1,245,043 B</td>
+<td>+1,241,088 B</td>
+</tr>
+<tr>
+<td>Tick 3</td>
+<td>1,010,340 B</td>
+<td>+134 B</td>
+<td>1,010,206 B</td>
+<td>+1,242,624 B</td>
+<td>+1,290,240 B</td>
+</tr>
+<tr>
+<td>Tick 4</td>
+<td>1,010,474 B</td>
+<td>+134 B</td>
+<td><strong>0 B</strong></td>
+<td>+1,322,647 B</td>
+<td>+1,241,088 B</td>
+</tr>
+<tr>
+<td>Tick 5</td>
+<td>1,010,602 B</td>
+<td>+128 B</td>
+<td>1,010,474 B</td>
+<td>+3,748,478 B</td>
+<td>+3,739,648 B</td>
+</tr>
+<tr>
+<td>Tick 6</td>
+<td>1,010,736 B</td>
+<td>+134 B</td>
+<td><strong>262,144 B</strong></td>
+<td>+1,243,090 B</td>
+<td>+1,241,088 B</td>
+</tr>
+<tr>
+<td><strong>Total (6 s)</strong></td>
+<td>—</td>
+<td><strong>+736 B</strong></td>
+<td>—</td>
+<td><strong>+10,290,172 B (~10.29 MB)</strong></td>
+<td><strong>+10,293,248 B (~10.29 MB)</strong></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<h3 dir="auto">Observations</h3>
+<ul dir="auto">
+<li>Polling at 5 ms directly caught the log file being truncated to <code>0 B</code> (Tick 4) and mid-rewrite at <code>262,144 B</code> (Tick 6) on the <strong>same inode</strong>, confirming in-place truncate-and-rewrite rather than append-only writes.</li>
+<li>Emitting <strong>736 bytes</strong> of new output across 6 seconds triggered <strong>~10.29 MB</strong> of physical disk writes (~14,000× write amplification).</li>
+<li>Over ~6.5 hours of normal session use before this test, the same <code>language_server</code> process had already accumulated <code>566 MB</code> of <code>write_bytes</code> (<code>1.12 GB</code> <code>wchar</code>).</li>
+</ul>
+<p dir="auto">+1 for switching background task log persistence to append-only writes.</p></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByxk_2A"><div data-testid="timeline-row-border-IC_kwDOScoSV88AAAAByxk_2A" data-team-hovercards-enabled="true" data-turbolinks="false" data-timeline-event-id="IC_kwDOScoSV88AAAAByxk_2A" data-highlighted-event="false"><p dir="auto">Confirmed still reproducible on macOS (Apple Silicon, arm64) with <strong><code>agy 1.5.30</code></strong>.</p>
+<h3 dir="auto">Controlled Repro</h3>
+<p dir="auto">Ran a backgrounded <code>run_command</code> (<code>WaitMsBeforeAsync: 500</code>) that emitted a 500 KB initial burst (<code>5,000 × 100 B</code> lines, flushed), waited <code>1.5 s</code>, and then emitted 4 tiny lines (<code>TICK 1</code>..<code>TICK 4</code>, <code>+8 B</code><br>
+each) spaced <code>1.2 s</code> apart. Sampled <code>task-*.log</code> size/inode and <code>proc_pid_rusage</code> (<code>ri_diskio_byteswritten</code>) on the parent <code>agy</code> process after each tick:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Tick (<code>1.2 s</code>)</th>
+<th>New stdout</th>
+<th><code>task-*.log</code> size</th>
+<th><code>agy</code> Δ <code>ri_diskio_byteswritten</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Baseline (post-burst)</td>
+<td>—</td>
+<td>505,008 B</td>
+<td>—</td>
+</tr>
+<tr>
+<td>1</td>
+<td>+8 B</td>
+<td>505,016 B</td>
+<td>+507,904 B (<code>124 × 4 KiB</code>)</td>
+</tr>
+<tr>
+<td>2</td>
+<td>+8 B</td>
+<td>505,024 B</td>
+<td>+675,840 B</td>
+</tr>
+<tr>
+<td>3</td>
+<td>+8 B</td>
+<td>505,032 B</td>
+<td>+507,904 B (<code>124 × 4 KiB</code>)</td>
+</tr>
+<tr>
+<td>4</td>
+<td>+8 B</td>
+<td>505,040 B</td>
+<td>+507,904 B (<code>124 × 4 KiB</code>)</td>
+</tr>
+<tr>
+<td><strong>Total (ticks 1–4)</strong></td>
+<td><strong>+32 B</strong></td>
+<td><strong>+32 B net</strong></td>
+<td><strong>+2,199,552 B (2.10 MiB)</strong></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<h3 dir="auto">Observations</h3>
+<ul dir="auto">
+<li>The task log kept the same inode throughout (<code>inodes = 1</code>).</li>
+<li>Each <code>+8 B</code> tick triggered <code>507,904 B</code> of physical disk writes — the exact 4 KiB-aligned size of the full <code>505 KB</code> log file (<code>ceil(505016 / 4096) * 4096</code>), confirming a full-file rewrite hitting disk on<br>
+every 1-second update.</li>
+<li>Adding <strong>32 bytes</strong> of output across 4 ticks produced <strong>2.10 MiB</strong> of physical disk writes (<strong>~68,700× write amplification</strong>).</li>
+</ul>
+<p dir="auto">+1 for switching <code>task-*.log</code> persistence to incremental <code>O_APPEND</code> writes.</p></div></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByxlPlw"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAAByxmhHQ"></li><li data-wrapper-timeline-id="IC_kwDOScoSV88AAAABy7mR7Q"></li></ol></div></div>

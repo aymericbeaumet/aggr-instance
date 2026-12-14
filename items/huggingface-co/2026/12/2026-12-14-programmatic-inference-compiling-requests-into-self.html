@@ -1,0 +1,481 @@
+<div id="readability-page-1" class="page"><div> 
+<p><a href="https://huggingface.co/spaces/ibm-granite/programmatic-inference">Granite technology demonstration</a> · IBM Research</p>
+<p>A language model can get the substance of a request right and still miss a checkable requirement. For example, a sentence may exceed a word limit, items may appear in the wrong order, or a total may not match the values in a table. Detecting and correcting these mistakes falls to the application or agent harness, which must check the returned answer and decide how to retry or revise it.</p>
+<p>At IBM Research, we built Programmatic Inference (<em>ProgInf</em>) to address this (Figure 1). It has two parts: a <em>Program Generator</em> that writes a request-specific Python program, and an <em>Executor</em> that answers the program’s model calls. We demonstrate this approach with <a href="https://huggingface.co/ibm-granite/granite-4.1-8b">Granite 4.1</a>: the generator is trained using a lightweight LoRA adapter, while the executor uses the Granite base model without the adapter or further training.</p>
+<p>The generator writes programs using <a href="https://github.com/generative-computing/mellea" rel="nofollow">Mellea</a>,<sup><a href="#fn1" rel="nofollow">[1]</a></sup> an open-source Python library that supports model calls, checks, and repair. These programs combine Python computation and control flow with model calls for language and reasoning. The generator learns to identify the request’s stated or implied requirements and express them as Python checks or model judgments. When a check fails, the program can retry the associated call with feedback, up to a fixed attempt budget.</p>
+<p><a href="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-1-moon-hires.gif">
+    <img src="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-1-moon-hires.gif" alt="Animation comparing direct inference with Programmatic Inference on a FollowBench request for a table explaining daytime Moon visibility. Python checks the table structure and explanation lengths; a model judgment checks the explanations. A header-only first attempt fails both checks. The complete table on the second attempt passes, and the endpoint returns the answer, program, and trace." width="720">
+  </a></p>
+
+<p><strong>Figure 1.</strong> One request, and the two ways to answer it. Top: the model answers in one pass and nothing checks the result. Bottom: <em>ProgInf</em> writes a program with checks, runs it using the Granite base model, and retries the call whose check fails, here replacing a header-only answer with a complete table that passes the Python check and model judgment. Only the Program Generator is trained.</p>
+<p><em>ProgInf</em> is a training and inference recipe that can be applied to different models. We demonstrate it with Granite 4.1 at two sizes, 3B and 8B. Across seven instruction-following benchmarks, <em>ProgInf</em> raises average scores by 4.7 points at 3B and 5.3 points at 8B compared with the same models answering directly. Further, 3B with <em>ProgInf</em> reaches the instruction-following performance of direct 8B (average score: 42.1 vs. 41.0).</p>
+<p><em>ProgInf</em> offers three benefits to developers of AI applications and agents:</p>
+<ul>
+<li><strong>Requirements checked during inference:</strong> The generator derives checks from the request and incorporates them into the program, so outputs can be checked before the endpoint returns the answer.</li>
+<li><strong>Repair where a check fails:</strong> Feedback guides retries of the affected model call, preserving the program and any completed work from other calls.</li>
+<li><strong>An answer you can inspect:</strong> The answer comes with the program and a trace showing what was checked, which calls were retried, and which checks remained unsatisfied.</li>
+</ul>
+<p><em>ProgInf</em> builds on earlier work. Reasoning methods such as <a href="https://arxiv.org/abs/2211.10435" rel="nofollow">PAL</a> and <a href="https://arxiv.org/abs/2211.12588" rel="nofollow">Program of Thoughts</a> use model-generated code to compute answers, while frameworks such as <a href="https://arxiv.org/abs/2310.03714" rel="nofollow">DSPy</a>, <a href="https://arxiv.org/abs/2212.06094" rel="nofollow">LMQL</a> and <a href="https://arxiv.org/abs/2312.07104" rel="nofollow">SGLang</a> let developers structure programs around model calls. Other approaches, including <a href="https://arxiv.org/abs/2410.03608" rel="nofollow">TICK</a>, <a href="https://arxiv.org/abs/2601.17789" rel="nofollow">neuro-symbolic verification</a> and <a href="https://arxiv.org/abs/2510.17109" rel="nofollow">VeriMAP</a>, generate checklists, verifiers or plans to check and revise answers. <em>ProgInf</em> trains a model to bring model calls, generated checks, and local repair together in a complete program for each request.</p>
+<h2>
+	<a id="how-programmatic-inference-works" href="#how-programmatic-inference-works" rel="nofollow">
+		
+	</a>
+	<span>
+		How Programmatic Inference works
+	</span>
+</h2>
+<p><a href="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-2-moon-hires-v3.gif">
+    <img src="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-2-moon-hires-v3.gif" alt="Animation: the Program Generator compiles a request into a program. The runtime executes the program, sends model calls to the Executor and applies the generated checks. When a check fails, the runtime retries the associated call with feedback." width="720">
+  </a></p>
+
+<p><strong>Figure 2.</strong> The Program Generator compiles a request into a program with model calls and checks. The runtime executes it using the Executor and retries calls whose checks fail, within the attempt budget.</p>
+<p>At the endpoint, a vLLM-hosted Granite base model serves both roles: program-generation requests use the ProgInf LoRA, while the program’s model calls use the base model without the adapter. The service runs the generated Python in a resource-limited sandbox and provides the Mellea session and helpers. The program specifies the calls, checks, and repair strategy; the service returns the answer, code, and execution trace (Figure 2).</p>
+<h3>
+	<a id="a-worked-example" href="#a-worked-example" rel="nofollow">
+		
+	</a>
+	<span>
+		A worked example
+	</span>
+</h3>
+<p>This task from <a href="https://aclanthology.org/2024.acl-long.257" rel="nofollow">FollowBench</a> asks for a short factual table with several constraints:</p>
+<blockquote>
+<p>List and explain, in a table format with columns "Reason" and "Explanation", three reasons why the moon can be visible during the day. Each explanation should not exceed 20 words in length.</p>
+</blockquote>
+<p>The 8B Program Generator combines two types of validation. A Python validator checks the column headings, three data rows, two columns per row, and the 20-word limit for each explanation. A second requirement uses a model judgment to assess whether the explanations address why the Moon is visible during the day.</p>
+<p>The program attaches both requirements to the same model call. Here is the generated requirement list; <code>validate_table</code> contains the Python checks:</p>
+<pre><code data-language="python">table_reqs = [
+    Requirement(
+        "The table must have columns 'Reason' and 'Explanation' and exactly three rows, each explanation no more than 20 words.",
+        validation_fn=simple_validate(validate_table)
+    ),
+    Requirement(
+        "Each explanation must actually explain why the moon can be visible during the day."
+    ),
+]
+</code></pre>
+<p><code>m.instruct()</code> sends the prompt to the Executor and applies the requirements and repair strategy. Expand the block below to see the full generated program, including its opening rationale comment.</p>
+<details>
+<summary>See the full generated program</summary>
+
+<pre><code data-language="python"># The user asks for a single deliverable: a table that lists three reasons why the moon can be visible during the day, with each reason in a “Reason” column and a brief explanation in an “Explanation” column. The table must have exactly two columns named “Reason” and “Explanation”, contain three rows (one for each reason), and each explanation must be no longer than twenty words. Because the content of the reasons and explanations is not supplied in the instruction, they must be generated by the LLM at runtime. The only constraints that can be checked deterministically are the column headings, the row count, and the word‑count limit for each explanation; these are enforced with `Requirement` objects that use `simple_validate`. The semantic requirement that the explanations actually explain why the moon can be seen during the day is expressed as a description‑only `Requirement`, letting the LLM judge it. A single `m.instruct` call is sufficient because the whole table is produced in one piece, and the `RepairTemplateStrategy` will automatically retry if any of the hard constraints fail. The final table string is assigned to `result`.
+
+import re
+
+def validate_table(out):
+    lines = [l for l in out.strip().splitlines() if l.strip()]
+    if len(lines) &lt; 3:
+        return (False, "Not enough lines for header, separator, and rows")
+    header = lines[0]
+    if not re.search(r'\bReason\b', header, re.IGNORECASE) or not re.search(r'\bExplanation\b', header, re.IGNORECASE):
+        return (False, "Header must contain 'Reason' and 'Explanation'")
+    # separator line should contain at least two dashes
+    if not re.search(r'^\s*\|?\s*[-\s|:]+\s*\|?\s*[-\s|:]+\s*\|?\s*$', lines[1]):
+        return (False, "Missing or malformed separator line")
+    # rows
+    rows = [l for l in lines[2:] if l.strip()]
+    if len(rows) != 3:
+        return (False, f"Expected 3 rows, found {len(rows)}")
+    for i, row in enumerate(rows, 1):
+        parts = [p.strip() for p in row.strip().strip('|').split('|')]
+        if len(parts) != 2:
+            return (False, f"Row {i} does not have exactly 2 columns")
+        explanation = parts[1]
+        wc = len(explanation.split())
+        if wc &gt; 20:
+            return (False, f"Explanation in row {i} has {wc} words, exceeds 20")
+    return (True, "")
+
+table_reqs = [
+    Requirement(
+        "The table must have columns 'Reason' and 'Explanation' and exactly three rows, each explanation no more than 20 words.",
+        validation_fn=simple_validate(validate_table)
+    ),
+    Requirement(
+        "Each explanation must actually explain why the moon can be visible during the day."
+    ),
+]
+
+table = m.instruct(
+    "List and explain, in a table format with columns \"Reason\" and \"Explanation\", three reasons why the moon can be visible during the day. Each explanation should not exceed 20 words in length.",
+    requirements=table_reqs,
+    strategy=RepairTemplateStrategy(loop_budget=3, requirements=table_reqs),
+    return_sampling_results=False
+).value
+
+result = table
+</code></pre>
+</details>
+
+<p>In the recorded run, the first attempt returns only a table header. Both requirements fail: the Python validator finds an incomplete table, and the model judge finds no explanations. Mellea retries the call with feedback, and the second attempt returns a complete table that passes both checks (Table 1).</p>
+<p><strong>Table 1.</strong> The two attempts at the table-generation call and the checks that triggered repair.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Attempt</th>
+<th>Python validator</th>
+<th>Model judgment</th>
+</tr>
+
+		</thead><tbody><tr>
+<td>1</td>
+<td>Fail: “Not enough lines for header, separator, and rows.”</td>
+<td>Fail: the output contains a header but no explanations of daytime Moon visibility.</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Pass: three data rows with two columns, the required headers, and explanations within 20 words.</td>
+<td>Pass: the explanations address daytime Moon visibility.</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<details>
+<summary>See the returned answer</summary>
+
+<div>
+	<table>
+		<thead><tr>
+<th>Reason</th>
+<th>Explanation</th>
+</tr>
+
+		</thead><tbody><tr>
+<td>The Moon's Orbit</td>
+<td>The Moon orbits Earth, placing it in the sky at various times, including daytime.</td>
+</tr>
+<tr>
+<td>Brightness Relative to Sunlight</td>
+<td>The Moon reflects sunlight; when positioned away from the Sun's glare, it becomes visible.</td>
+</tr>
+<tr>
+<td>Earth's Rotation and Perspective</td>
+<td>Earth's rotation and the Moon's position relative to the Sun allow for daytime visibility.</td>
+</tr>
+</tbody>
+	</table>
+</div>
+</details>
+
+<p>Mellea keeps the program and its checks fixed while retrying the call. The generated program allows up to three attempts; this run stops after the second, when both requirements pass. This example uses one model-call site, so its retry regenerates the table. Programs with several calls can retain completed work from other steps.</p>
+<p>The trace shows which generated checks ran and whether they passed. It cannot reveal a requirement that the program omitted or interpreted incorrectly. If the attempt budget runs out, the returned answer may still fail a check.</p>
+<h2>
+	<a id="results-against-direct-inference" href="#results-against-direct-inference" rel="nofollow">
+		
+	</a>
+	<span>
+		Results against direct inference
+	</span>
+</h2>
+<p>We compare each Granite 4.1 model answering directly (one plain model call, with no program, checks or repair) with the same model plus <em>ProgInf</em>, on ten benchmarks: seven for instruction following and three capability probes (FinanceReasoning, CUTE for string manipulation, and TreB for table question answering). We evaluate final answers independently of the programs’ own checks, using each benchmark’s native metric. The averages use the TreB LLM-judge score, counting TreB once (Table 2).<sup><a href="#fn2" rel="nofollow">[2]</a></sup></p>
+<p><strong>Table 2.</strong> Scores for each Granite 4.1 model answering directly and with <em>ProgInf</em>. Δ is the gain in points.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Benchmark</th>
+<th>3B Direct</th>
+<th>3B ProgInf</th>
+<th><span>3B Δ</span></th>
+<th>8B Direct</th>
+<th>8B ProgInf</th>
+<th><span>8B Δ</span></th>
+</tr>
+
+		</thead><tbody><tr>
+<td><strong>Instruction following</strong></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>IFEval</td>
+<td>81.5</td>
+<td>85.2</td>
+<td><span>+3.7</span></td>
+<td>83.5</td>
+<td>88.8</td>
+<td><span>+5.3</span></td>
+</tr>
+<tr>
+<td>IFBench</td>
+<td>31.7</td>
+<td>41.4</td>
+<td><span>+9.7</span></td>
+<td>29.7</td>
+<td>39.7</td>
+<td><span>+10.0</span></td>
+</tr>
+<tr>
+<td>FollowBench</td>
+<td>40.6</td>
+<td>48.2</td>
+<td><span>+7.6</span></td>
+<td>50.0</td>
+<td>54.9</td>
+<td><span>+4.9</span></td>
+</tr>
+<tr>
+<td>AgentIF</td>
+<td>18.3</td>
+<td>21.1</td>
+<td><span>+2.8</span></td>
+<td>20.7</td>
+<td>23.7</td>
+<td><span>+3.0</span></td>
+</tr>
+<tr>
+<td>PLAIDEval</td>
+<td>5.0</td>
+<td>6.2</td>
+<td><span>+1.2</span></td>
+<td>7.0</td>
+<td>8.2</td>
+<td><span>+1.2</span></td>
+</tr>
+<tr>
+<td>ManyIFEval</td>
+<td>47.0</td>
+<td>54.9</td>
+<td><span>+7.9</span></td>
+<td>55.6</td>
+<td>63.0</td>
+<td><span>+7.4</span></td>
+</tr>
+<tr>
+<td>WildIFEval</td>
+<td>37.5</td>
+<td>37.8</td>
+<td><span>+0.3</span></td>
+<td>40.9</td>
+<td>46.4</td>
+<td><span>+5.5</span></td>
+</tr>
+<tr>
+<td><strong>Capability probes</strong></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>FinanceReasoning</td>
+<td>56.9</td>
+<td>60.6</td>
+<td><span>+3.7</span></td>
+<td>73.8</td>
+<td>75.0</td>
+<td><span>+1.2</span></td>
+</tr>
+<tr>
+<td>CUTE</td>
+<td>62.5</td>
+<td>69.6</td>
+<td><span>+7.1</span></td>
+<td>61.9</td>
+<td>75.5</td>
+<td><span>+13.6</span></td>
+</tr>
+<tr>
+<td>TreB, exact match</td>
+<td>13.4</td>
+<td>18.5</td>
+<td><span>+5.1</span></td>
+<td>0.1</td>
+<td>19.0</td>
+<td><span>+18.9</span></td>
+</tr>
+<tr>
+<td>TreB, LLM judge</td>
+<td>47.3</td>
+<td>47.0</td>
+<td><span>-0.3</span></td>
+<td>60.8</td>
+<td>58.4</td>
+<td><span>-2.4</span></td>
+</tr>
+<tr>
+<td><strong>Average, instruction following (7)</strong></td>
+<td><strong>37.4</strong></td>
+<td><strong>42.1</strong></td>
+<td><span>+4.7</span></td>
+<td><strong>41.0</strong></td>
+<td><strong>46.3</strong></td>
+<td><span>+5.3</span></td>
+</tr>
+<tr>
+<td><strong>Average, all 10</strong></td>
+<td><strong>42.8</strong></td>
+<td><strong>47.2</strong></td>
+<td><span>+4.4</span></td>
+<td><strong>48.4</strong></td>
+<td><strong>53.4</strong></td>
+<td><span>+5.0</span></td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p><a href="https://arxiv.org/pdf/2612.06258" rel="nofollow">PLAIDEval</a> is an IBM benchmark for challenging instruction-following tasks.</p>
+<div>
+  <p>On TreB, <em>ProgInf</em> is slightly behind under the LLM judge (-0.3 and -2.4) and ahead under exact match (+5.1 and +18.9). Across all ten benchmarks, 3B with <em>ProgInf</em> scores 47.2, within 1.2 points of direct 8B (48.4; Figure 3).</p>
+  <div>
+    <p><a href="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-3-overall-scores.png">
+      <img src="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-3-overall-scores.png" alt="Average score across all 10 benchmarks" width="360">
+    </a></p><p><strong>Figure 3.</strong> Average score across all ten benchmarks, 3B and 8B (higher is better).</p>
+  </div>
+</div>
+
+<h2>
+	<a id="where-the-gains-are-largest" href="#where-the-gains-are-largest" rel="nofollow">
+		
+	</a>
+	<span>
+		Where the gains are largest
+	</span>
+</h2>
+<p><em>ProgInf</em> helps most on requests that stack requirements a program can check: counts and lengths, formats, keywords, many constraints at once, and rules shown by examples. Counting and length requirements gain 12.1 points at 3B and 10.9 at 8B. Each label in Figure 4a shows how many tasks fall in that group, and filled markers show gains whose 95% confidence interval excludes zero.</p>
+<p>On ManyIFEval at 8B, <em>ProgInf</em> gains 11.5 points on requests with five to six instructions and 10.8 with seven to eight, with a smaller gain of 2.2 points at nine to ten (Figure 4b). These results show that its benefit extends beyond individual constraints to requests where several requirements must be satisfied together. At 8B, FollowBench with two constraints (level 2) gains 11.4 points, and the 238 hard FinanceReasoning questions gain 10.3, while easy and medium questions are level. This is the profile of many enterprise requests: a fixed format, length limits, and many small rules at once.</p>
+<p><a href="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-4-requirements-and-difficulty-v2.png">
+    <img src="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-4-requirements-and-difficulty-v2.png" alt="Figure 4. Panel (a): gains by requirement type at 3B and 8B, with 95% confidence intervals. Panel (b): ManyIFEval results by instruction count at 8B." width="840">
+  </a></p>
+
+<p><strong>Figure 4.</strong> <strong>(a)</strong> Score gains over the same model answering directly, by requirement type, with 95% confidence intervals. <strong>(b)</strong> Requests meeting every instruction (requirement) on ManyIFEval at 8B, by number of instructions (200 requests per group). Labels above the bars show point gains.</p>
+<h2>
+	<a id="the-contribution-of-local-repair" href="#the-contribution-of-local-repair" rel="nofollow">
+		
+	</a>
+	<span>
+		The contribution of local repair
+	</span>
+</h2>
+<p>We hold the generated programs fixed to isolate the benefit of local repair.<sup><a href="#fn3" rel="nofollow">[3]</a></sup> At executor temperature 0, programs without repair improve instruction following by 2.0 points at 3B and 1.9 at 8B; repair adds another 2.3 and 1.7. These gains differ from Table 2, which uses temperature 0.7.</p>
+<p>Local repair delivers gains comparable to Best-of-N and rejection sampling with fewer extra generated tokens (Table 3). Re-running or regenerating the whole program helps less. Note that token counts include model-based validation and measure additional generated tokens relative to execution without repair.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Method</th>
+<th>IF (7)</th>
+<th>All 10</th>
+<th>Extra tokens / task</th>
+</tr>
+
+		</thead><tbody><tr>
+<td>Local repair (used)</td>
+<td>+2.3 / +1.7</td>
+<td>+1.6 / +1.6</td>
+<td>~188 / ~175</td>
+</tr>
+<tr>
+<td>Rejection sampling</td>
+<td>+2.1 / +2.2</td>
+<td>+1.4 / +1.8</td>
+<td>~319 / ~322</td>
+</tr>
+<tr>
+<td>Best-of-N</td>
+<td>+2.7 / +2.1</td>
+<td>+1.9 / +1.6</td>
+<td>~495 / ~631</td>
+</tr>
+<tr>
+<td>Re-run whole program</td>
+<td>+0.9 / +0.6</td>
+<td>+0.6 / +0.6</td>
+<td>≈121 / ≈114</td>
+</tr>
+<tr>
+<td>Regenerate program</td>
+<td>+0.8 / +0.5</td>
+<td>+0.4 / +1.1</td>
+<td>≈460 / ≈380</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p><strong>Table 3.</strong> Five ways to spend extra inference after generating a program. Scores show gains over no repair, in points (3B / 8B). Extra generated tokens per task are all-ten benchmark averages relative to no repair. The repair ablation uses executor temperature 0; sampled alternatives use temperature 0.7 and the mean of three seeds.</p>
+<h2>
+	<a id="training-the-program-generator" href="#training-the-program-generator" rel="nofollow">
+		
+	</a>
+	<span>
+		Training the Program Generator
+	</span>
+</h2>
+<p>We train the Program Generator to write Mellea programs that answer requests. Along with the program format, it learns to make five decisions:</p>
+<ol>
+<li>Python or model: which operations to express as Python computation and control flow, and which to delegate to model calls.</li>
+<li>Which requirements to check: how to identify the request’s constraints and express them as checks.</li>
+<li>How to check: when to use a Python validator and when to use a model judge.</li>
+<li>Whether to decompose: when to use one call with checks or several chained steps.</li>
+<li>How to repair: how to attach a retry strategy that uses failure feedback for the associated call.</li>
+</ol>
+<p>We train in two stages, both on a frozen Granite base. First, supervised fine-tuning teaches program construction using approximately 34,000 instruction–program pairs for 3B and 24,000 for 8B. GPT-OSS-120B generates the pairs, and we retain those whose programs execute successfully and pass quality checks. We then train the generator with <a href="https://arxiv.org/abs/2402.03300" rel="nofollow">Group Relative Policy Optimization (GRPO)</a>, sampling and executing several programs per instruction. Our reward compares programs in pairs using execution, output-quality, and program-quality signals. A passing program beats a failing one. When pass status is tied, a program wins only if it improves at least one signal without worsening any others.</p>
+<p><a href="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-6-training.png">
+    <img src="https://huggingface.co/datasets/ibm-research/programmatic-inference-blog-assets/resolve/main/blog/programmatic-inference/figure-6-training.png" alt="Figure 5. Left: instruction-following scores with and without program training. Right: generated programs that fail to run." width="840">
+  </a></p>
+
+<p><strong>Figure 5.</strong> Left: instruction-following average of the same Granite model answering directly, writing programs untrained (few-shot), and as trained <em>ProgInf</em>. Right: share of generated programs that fail to run, with no training (zero-shot and few-shot) and as trained <em>ProgInf</em>, across all ten benchmarks, in percent (lower is better). Zero-shot untrained programs score even lower, 7.2 at 3B and 5.2 at 8B.</p>
+<p>Training makes the programs usable. Untrained models often write programs that fail to run (74% at 3B and 68% at 8B, zero-shot; Figure 5, right) and score far below a direct answer (Figure 5, left).</p>
+<p>We also tested answer-only fine-tuning on the same training instructions, prompting the base model to write programs without program training, and asking it to critique and revise its answers. Across our evaluation tasks, these alternatives did not reproduce <em>ProgInf</em>’s instruction-following gains. An agent that split requests into tasks, checked the combined answer and revised failed tasks performed below direct inference at 3B and approximately level at 8B. See our <a href="https://arxiv.org/pdf/2612.08326" rel="nofollow">preprint</a> for the methods and full comparisons.</p>
+<h2>
+	<a id="try-it-today" href="#try-it-today" rel="nofollow">
+		
+	</a>
+	<span>
+		Try it today
+	</span>
+</h2>
+<p>Check out our <a href="https://huggingface.co/spaces/ibm-granite/programmatic-inference">hosted technology demonstration</a>. Try the Moon-table request above and inspect the generated program, checks, and retry trace. Each run may generate a different program, so its checks and results can vary. We’re excited to see what the community builds with <em>ProgInf</em>. We plan to share the ProgInf adapter, a toolkit for running the endpoint, and integrations with agent harnesses soon.</p>
+<h2>
+	<a id="built-on-released-ibm-assets" href="#built-on-released-ibm-assets" rel="nofollow">
+		
+	</a>
+	<span>
+		Built on released IBM assets
+	</span>
+</h2>
+<p><em>ProgInf</em> builds on IBM’s open-source <a href="https://huggingface.co/ibm-granite">Granite models</a> and <a href="https://github.com/generative-computing/mellea" rel="nofollow">Mellea library</a>.</p>
+<ul>
+<li>Granite 4.1 models: <a href="https://huggingface.co/ibm-granite">huggingface.co/ibm-granite</a></li>
+<li>Mellea, which runs the programs: <a href="https://github.com/generative-computing/mellea" rel="nofollow">github.com/generative-computing/mellea</a></li>
+<li>Programmatic Inference preprint (arXiv): <a href="https://arxiv.org/pdf/2612.08326" rel="nofollow">arxiv.org/pdf/2612.08326</a></li>
+<li>PLAIDEval preprint (arXiv): <a href="https://arxiv.org/pdf/2612.06258" rel="nofollow">arxiv.org/pdf/2612.06258</a></li>
+</ul>
+<h2>
+	<a id="team" href="#team" rel="nofollow">
+		
+	</a>
+	<span>
+		Team
+	</span>
+</h2>
+<p><em>Alphabetical by last name.</em></p>
+<p>Sungeun An, Danish Contractor, Chad DeLuca, Kshitij Fadnis, Shanmukha Guttula, Rohan Kulkarni, Sadhana Kumaravel, Hima Patel, Siva Sankalp Patel, Sara Rosenthal, Yi Zhou.</p>
+<h2>
+	<a id="acknowledgments" href="#acknowledgments" rel="nofollow">
+		
+	</a>
+	<span>
+		Acknowledgments
+	</span>
+</h2>
+<p>David Cox, Abraham Daniels, Nathan Fulton, Kristjan Greenewald, Luis Lastras, Jacob LoRocco, Heiko Ludwig, Tulio Coppola Paronetti, Bobby Wu</p>
+<h2>
+	<a id="references" href="#references" rel="nofollow">
+		
+	</a>
+	<span>
+		References
+	</span>
+</h2>
+
+<p>[1] Mellea: a library for writing generative programs. IBM Research, open source. Code: <a href="https://github.com/generative-computing/mellea" rel="nofollow">github.com/generative-computing/mellea</a>. Documentation: <a href="https://docs.mellea.ai/" rel="nofollow">docs.mellea.ai</a>.</p>
+
+<p>[2] We pair differences over tasks and report 95% bootstrap confidence intervals. The intervals reflect sampling across tasks, not variation across runs. Our main results use executor temperature 0.7. No benchmark appears in training.</p>
+
+<p>[3] We run the repair ablations at executor temperature 0, so absolute scores and gains differ from the main table. For sampled alternatives we use temperature 0.7 and the mean of three seeds. Token counts are generated tokens per task, not latency.</p>
+</div></div>
