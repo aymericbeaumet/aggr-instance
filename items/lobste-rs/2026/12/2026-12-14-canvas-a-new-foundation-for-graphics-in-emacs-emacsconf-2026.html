@@ -1,0 +1,551 @@
+<div id="readability-page-1" class="page"><p>Format: 31-min talk         ; Q&amp;A: BigBlueButton conference room<br>
+<a href="https://pad.emacsconf.org/2026-canvas">Etherpad for notes and questions</a><br>
+Status: Q&amp;A finished, IRC and pad will be archived on this page</p><p>This talk will introduce the canvas image type that was added to Emacs 32 earlier this year. I will briefly lay down the history of the initial attempts at achieving similar results, and eventually the collaboration with Daniel Mendler (aka minad). Consequently, I will further explain a bit about the internals of how this works without throttling Emacs!</p><p>Furthermore, I will showcase a few demonstrations that use this feature and explain how they leverage it efficiently. I'll also touch on how we want to have different building blocks for using this feature efficiently to have composable graphical UI in Emacs.</p><p>In conclusion, I will list a few projects that have already started using canvas and what lies in the near future for us.</p><p>I’m Divyá from India. I’ve been hacking on free software as a hobby and, for the past three to four years, living inside Emacs. I am the author and maintainer of EMuReader, and earlier this year with Daniel Mendler worked on adding canvas image type into Emacs upstream. I am ardently against using LLMs for programming, and stand for hacking collaboratively with humans.</p><div><h2>Transcript</h2>
+
+<p><a href="#mainVideo-canvas" data-start="00:00:01.460" data-video="mainVideo-canvas">[00:00:01.460]</a> <span data-start="00:00:01.460" title="" data-video="mainVideo-canvas">Introduction</span></p><p><a href="#mainVideo-canvas" data-start="00:00:01.460" data-video="mainVideo-canvas">[00:00:01.460]</a> <span data-start="00:00:01.460" title="" data-video="mainVideo-canvas">Hello, EmacsConf.</span>
+<span title="00:00:03.150" data-start="00:00:03.150" data-video="mainVideo-canvas">I am Divya, and today I'm going to introduce to</span>
+<span title="00:00:05.410" data-start="00:00:05.410" data-video="mainVideo-canvas">you the new Canvas feature that has been merged</span>
+<span title="00:00:08.530" data-start="00:00:08.530" data-video="mainVideo-canvas">for Emacs32 and how it is providing to be a new</span>
+<span title="00:00:11.800" data-start="00:00:11.800" data-video="mainVideo-canvas">foundation for graphics within Emacs.</span></p><p><a href="#mainVideo-canvas" data-start="00:00:15.610" data-video="mainVideo-canvas">[00:00:15.610]</a> <span data-start="00:00:15.610" title="" data-video="mainVideo-canvas">A brief history</span></p><p><a href="#mainVideo-canvas" data-start="00:00:15.610" data-video="mainVideo-canvas">[00:00:15.610]</a> <span data-start="00:00:15.610" title="" data-video="mainVideo-canvas">But first, a bit of history.</span>
+<span title="00:00:17.790" data-start="00:00:17.790" data-video="mainVideo-canvas">All of this goes back to Emacs Reader</span>
+<span title="00:00:20.630" data-start="00:00:20.630" data-video="mainVideo-canvas">or Emu Reader that I was working on during mid-2025.</span>
+<span title="00:00:25.440" data-start="00:00:25.440" data-video="mainVideo-canvas">You can see in this emacs-devel mail</span>
+<span title="00:00:30.080" data-start="00:00:30.080" data-video="mainVideo-canvas">that I posted, where I showed that with actually</span>
+<span title="00:00:36.180" data-start="00:00:36.180" data-video="mainVideo-canvas">minimally reproducible example, Emacs's memory</span>
+<span title="00:00:39.970" data-start="00:00:39.970" data-video="mainVideo-canvas">goes up to gigabytes with when you try to change</span>
+<span title="00:00:43.500" data-start="00:00:43.500" data-video="mainVideo-canvas">something within a PPM image.</span>
+<span title="00:00:46.770" data-start="00:00:46.770" data-video="mainVideo-canvas">So you have a PPM image displayed within Emacs,</span>
+<span title="00:00:49.610" data-start="00:00:49.610" data-video="mainVideo-canvas">and you want to manipulate it in</span>
+<span title="00:00:51.050" data-start="00:00:51.050" data-video="mainVideo-canvas">some way.</span>
+<span title="00:00:52.660" data-start="00:00:52.660" data-video="mainVideo-canvas">As you try to do that, Emacs garners</span>
+<span title="00:00:57.560" data-start="00:00:57.560" data-video="mainVideo-canvas">gigabytes and gigabytes of memory unnecessarily.</span>
+<span title="00:01:01.050" data-start="00:01:01.050" data-video="mainVideo-canvas">I thought it was because of</span>
+<span title="00:01:02.800" data-start="00:01:02.800" data-video="mainVideo-canvas">string overloading, the fact that I'm...</span>
+<span title="00:01:05.610" data-start="00:01:05.610" data-video="mainVideo-canvas">Because each time I update the PPM,</span>
+<span title="00:01:08.190" data-start="00:01:08.190" data-video="mainVideo-canvas">I have to create a new string,</span>
+<span title="00:01:10.220" data-start="00:01:10.220" data-video="mainVideo-canvas">and the garbage collector was simply just not</span>
+<span title="00:01:12.770" data-start="00:01:12.770" data-video="mainVideo-canvas">being able to handle it.</span>
+<span title="00:01:14.860" data-start="00:01:14.860" data-video="mainVideo-canvas">Well, unfortunately, nobody responded to this</span>
+<span title="00:01:17.230" data-start="00:01:17.230" data-video="mainVideo-canvas">email back in the day, but I'm sharing it here to</span>
+<span title="00:01:20.910" data-start="00:01:20.910" data-video="mainVideo-canvas">show the fact that how I was struggling to</span>
+<span title="00:01:25.320" data-start="00:01:25.320" data-video="mainVideo-canvas">push the limits of what Emacs can do with</span>
+<span title="00:01:28.300" data-start="00:01:28.300" data-video="mainVideo-canvas">its existing image types and how it was not</span>
+<span title="00:01:31.340" data-start="00:01:31.340" data-video="mainVideo-canvas">proving to be successful.</span>
+<span title="00:01:34.380" data-start="00:01:34.380" data-video="mainVideo-canvas">Now, fast forward to the end of 2025, and this is</span>
+<span title="00:01:38.130" data-start="00:01:38.130" data-video="mainVideo-canvas">after EmacsConf 2025.</span>
+<span title="00:01:40.450" data-start="00:01:40.450" data-video="mainVideo-canvas">I had already showcased Emu Reader at the conference.</span>
+<span title="00:01:45.830" data-start="00:01:45.830" data-video="mainVideo-canvas">A few weeks after that, I went back to</span>
+<span title="00:01:48.970" data-start="00:01:48.970" data-video="mainVideo-canvas">working on Emu Reader and how to find these new</span>
+<span title="00:01:53.870" data-start="00:01:53.870" data-video="mainVideo-canvas">ways in which we can do more with PPMs and so on.</span>
+<span title="00:01:59.080" data-start="00:01:59.080" data-video="mainVideo-canvas">I think in the early of January 2026, I found</span>
+<span title="00:02:04.310" data-start="00:02:04.310" data-video="mainVideo-canvas">this way using PPMs that did something</span>
+<span title="00:02:09.560" data-start="00:02:09.560" data-video="mainVideo-canvas">that I could never think Emacs could do.</span>
+<span title="00:02:13.070" data-start="00:02:13.070" data-video="mainVideo-canvas">This is when it blew our mind.</span>
+<span title="00:02:15.420" data-start="00:02:15.420" data-video="mainVideo-canvas">So I'm going to play the video of the demo.</span>
+<span title="00:02:24.110" data-start="00:02:24.110" data-video="mainVideo-canvas">As you can see, this is going to actually play a</span>
+<span title="00:02:27.700" data-start="00:02:27.700" data-video="mainVideo-canvas">video within an Emacs buffer.</span>
+<span title="00:02:30.680" data-start="00:02:30.680" data-video="mainVideo-canvas">This is not Xwidgets.</span>
+<span title="00:02:31.910" data-start="00:02:31.910" data-video="mainVideo-canvas">This is nothing.</span>
+<span title="00:02:33.010" data-start="00:02:33.010" data-video="mainVideo-canvas">This is literally an Emacs buffer with images in it.</span>
+<span title="00:02:36.390" data-start="00:02:36.390" data-video="mainVideo-canvas">I say images because this is whole thing is</span>
+<span title="00:02:39.280" data-start="00:02:39.280" data-video="mainVideo-canvas">not one block of image.</span>
+<span title="00:02:41.110" data-start="00:02:41.110" data-video="mainVideo-canvas">It's actually multiple tiles of PPM that are</span>
+<span title="00:02:46.970" data-start="00:02:46.970" data-video="mainVideo-canvas">stuck together, and they get updated in a very</span>
+<span title="00:02:50.750" data-start="00:02:50.750" data-video="mainVideo-canvas">efficient way, so that it looks as if everything</span>
+<span title="00:02:52.860" data-start="00:02:52.860" data-video="mainVideo-canvas">is getting updated.</span>
+<span title="00:02:54.360" data-start="00:02:54.360" data-video="mainVideo-canvas">But yeah, it was a nice hack.</span>
+<span title="00:02:57.570" data-start="00:02:57.570" data-video="mainVideo-canvas">This was so interesting that I extracted it to a</span>
+<span title="00:03:00.880" data-start="00:03:00.880" data-video="mainVideo-canvas">new library which I called Pale: Picture and</span>
+<span title="00:03:03.590" data-start="00:03:03.590" data-video="mainVideo-canvas">Animation Library within Emacs.</span>
+<span title="00:03:05.900" data-start="00:03:05.900" data-video="mainVideo-canvas">This uses actually hardware acceleration</span>
+<span title="00:03:10.610" data-start="00:03:10.610" data-video="mainVideo-canvas">behind the scenes.</span>
+<span title="00:03:12.020" data-start="00:03:12.020" data-video="mainVideo-canvas">It uses OpenGL to manipulate the textures and so on.</span>
+<span title="00:03:16.950" data-start="00:03:16.950" data-video="mainVideo-canvas">But yeah, the fact that this can be done with an</span>
+<span title="00:03:21.090" data-start="00:03:21.090" data-video="mainVideo-canvas">Emacs broke my mind.</span>
+<span title="00:03:23.400" data-start="00:03:23.400" data-video="mainVideo-canvas">And not just my mind, it broke a bunch of</span>
+<span title="00:03:25.520" data-start="00:03:25.520" data-video="mainVideo-canvas">people's mind as well when I posted on Reddit,</span>
+<span title="00:03:28.720" data-start="00:03:28.720" data-video="mainVideo-canvas">where it got a lot of traction.</span>
+<span title="00:03:30.600" data-start="00:03:30.600" data-video="mainVideo-canvas">One of the people who reached out via the</span>
+<span title="00:03:33.600" data-start="00:03:33.600" data-video="mainVideo-canvas">Reddit is that Minad: Daniel from Corfu and</span>
+<span title="00:03:40.660" data-start="00:03:40.660" data-video="mainVideo-canvas">Vertico, fantastic person, fantastic Emacs</span>
+<span title="00:03:43.960" data-start="00:03:43.960" data-video="mainVideo-canvas">developer.</span>
+<span title="00:03:44.700" data-start="00:03:44.700" data-video="mainVideo-canvas">He commented how he thought that the library is</span>
+<span title="00:03:48.120" data-start="00:03:48.120" data-video="mainVideo-canvas">interesting, but he was critical of the PPM</span>
+<span title="00:03:51.340" data-start="00:03:51.340" data-video="mainVideo-canvas">tile approach.</span>
+<span title="00:03:51.880" data-start="00:03:51.880" data-video="mainVideo-canvas">It was not making sense to him.</span>
+<span title="00:03:53.000" data-start="00:03:53.000" data-video="mainVideo-canvas">Like, why would you do this so inefficiently?</span>
+<span title="00:03:55.160" data-start="00:03:55.160" data-video="mainVideo-canvas">And I was like, I didn't have any other way.</span>
+<span title="00:03:57.820" data-start="00:03:57.820" data-video="mainVideo-canvas">This is the only way I could make it work.</span>
+<span title="00:04:00.040" data-start="00:04:00.040" data-video="mainVideo-canvas">But Daniel shared, as is visible in the post,</span>
+<span title="00:04:05.080" data-start="00:04:05.080" data-video="mainVideo-canvas">that he wanted always to create a new simple</span>
+<span title="00:04:08.420" data-start="00:04:08.420" data-video="mainVideo-canvas">API at the, at the level of Emacs core, which</span>
+<span title="00:04:12.070" data-start="00:04:12.070" data-video="mainVideo-canvas">would expose a pixel buffer that you can just</span>
+<span title="00:04:15.480" data-start="00:04:15.480" data-video="mainVideo-canvas">manipulate, and you can just do it outside of</span>
+<span title="00:04:21.320" data-start="00:04:21.320" data-video="mainVideo-canvas">Emacs Lisp without having to throttle Emacs,</span>
+<span title="00:04:25.130" data-start="00:04:25.130" data-video="mainVideo-canvas">without having to get into these strings issues.</span>
+<span title="00:04:28.120" data-start="00:04:28.120" data-video="mainVideo-canvas">He so humbly requested to collaborate on a</span>
+<span title="00:04:32.140" data-start="00:04:32.140" data-video="mainVideo-canvas">patch, and I was very excited.</span>
+<span title="00:04:34.400" data-start="00:04:34.400" data-video="mainVideo-canvas">This was my first patch to core, and after like</span>
+<span title="00:04:38.710" data-start="00:04:38.710" data-video="mainVideo-canvas">working for about seven to eight months of back</span>
+<span title="00:04:42.770" data-start="00:04:42.770" data-video="mainVideo-canvas">and forth, both together and back and forth with</span>
+<span title="00:04:46.520" data-start="00:04:46.520" data-video="mainVideo-canvas">emacs-devel, to our surprise, finally in early</span>
+<span title="00:04:50.390" data-start="00:04:50.390" data-video="mainVideo-canvas">August 2026, we got the patch merged.</span>
+<span title="00:04:55.300" data-start="00:04:55.300" data-video="mainVideo-canvas">It was the happiest thing that could have</span>
+<span title="00:04:56.980" data-start="00:04:56.980" data-video="mainVideo-canvas">happened to me this year.</span>
+<span title="00:04:58.590" data-start="00:04:58.590" data-video="mainVideo-canvas">And yeah, the fact that this is working is still</span>
+<span title="00:05:05.240" data-start="00:05:05.240" data-video="mainVideo-canvas">a fascinating thing to me.</span></p><p><a href="#mainVideo-canvas" data-start="00:05:07.170" data-video="mainVideo-canvas">[00:05:07.170]</a> <span data-start="00:05:07.170" title="" data-video="mainVideo-canvas">The core problem for Emacs graphics</span></p><p><a href="#mainVideo-canvas" data-start="00:05:07.170" data-video="mainVideo-canvas">[00:05:07.170]</a> <span data-start="00:05:07.170" title="" data-video="mainVideo-canvas">But anyway, the core problem that I was trying</span>
+<span title="00:05:10.420" data-start="00:05:10.420" data-video="mainVideo-canvas">to fight with is this how to manipulate Emacs</span>
+<span title="00:05:14.210" data-start="00:05:14.210" data-video="mainVideo-canvas">images in realtime without being limited by the</span>
+<span title="00:05:18.480" data-start="00:05:18.480" data-video="mainVideo-canvas">Emacs Lisp, which is the garbage collector and</span>
+<span title="00:05:20.390" data-start="00:05:20.390" data-video="mainVideo-canvas">other things within Emacs Lisp, but while still</span>
+<span title="00:05:23.280" data-start="00:05:23.280" data-video="mainVideo-canvas">retaining all the niceties of the Emacs Image API.</span>
+<span title="00:05:26.950" data-start="00:05:26.950" data-video="mainVideo-canvas">So we don't want to go outside of the image API</span>
+<span title="00:05:29.670" data-start="00:05:29.670" data-video="mainVideo-canvas">because Emacs' image API is very nice, very</span>
+<span title="00:05:34.020" data-start="00:05:34.020" data-video="mainVideo-canvas">versatile.</span>
+<span title="00:05:35.320" data-start="00:05:35.320" data-video="mainVideo-canvas">But we also don't want to be limited by the way</span>
+<span title="00:05:38.350" data-start="00:05:38.350" data-video="mainVideo-canvas">Emacs Lisp handles strings, and in general,</span>
+<span title="00:05:41.420" data-start="00:05:41.420" data-video="mainVideo-canvas">raw data, because I want to be able to get raw pixel</span>
+<span title="00:05:46.170" data-start="00:05:46.170" data-video="mainVideo-canvas">data and then manipulate it at pixel level with</span>
+<span title="00:05:49.780" data-start="00:05:49.780" data-video="mainVideo-canvas">pixel-level access.</span>
+<span title="00:05:52.070" data-start="00:05:52.070" data-video="mainVideo-canvas">And neither SVGs.</span>
+<span title="00:05:53.800" data-start="00:05:53.800" data-video="mainVideo-canvas">I think the closest I could do as I said is with</span>
+<span title="00:05:56.330" data-start="00:05:56.330" data-video="mainVideo-canvas">PPMs, because PPMs are almost like pixel data.</span>
+<span title="00:06:00.210" data-start="00:06:00.210" data-video="mainVideo-canvas">They're not a very compressed</span>
+<span title="00:06:04.000" data-start="00:06:04.000" data-video="mainVideo-canvas">format, but even there, you have to put the</span>
+<span title="00:06:09.900" data-start="00:06:09.900" data-video="mainVideo-canvas">binary data in strings, and that just</span>
+<span title="00:06:13.670" data-start="00:06:13.670" data-video="mainVideo-canvas">hits a limit after a while.</span></p><p><a href="#mainVideo-canvas" data-start="00:06:16.230" data-video="mainVideo-canvas">[00:06:16.230]</a> <span data-start="00:06:16.230" title="" data-video="mainVideo-canvas">What is a canvas?</span></p><p><a href="#mainVideo-canvas" data-start="00:06:16.230" data-video="mainVideo-canvas">[00:06:16.230]</a> <span data-start="00:06:16.230" title="" data-video="mainVideo-canvas">So, what exactly is Canvas?</span>
+<span title="00:06:17.380" data-start="00:06:17.380" data-video="mainVideo-canvas">Well, Canvas is another image type, but it's a</span>
+<span title="00:06:20.700" data-start="00:06:20.700" data-video="mainVideo-canvas">very special image type in the sense that it</span>
+<span title="00:06:23.350" data-start="00:06:23.350" data-video="mainVideo-canvas">represents pixel data, which means that there is</span>
+<span title="00:06:26.140" data-start="00:06:26.140" data-video="mainVideo-canvas">no particular format that the Canvas assumes,</span>
+<span title="00:06:29.930" data-start="00:06:29.930" data-video="mainVideo-canvas">which means that it doesn't really need any</span>
+<span title="00:06:31.750" data-start="00:06:31.750" data-video="mainVideo-canvas">particular library.</span>
+<span title="00:06:32.930" data-start="00:06:32.930" data-video="mainVideo-canvas">For example, for SVGs, you need to have Emacs</span>
+<span title="00:06:36.040" data-start="00:06:36.040" data-video="mainVideo-canvas">built with LibRSVG, but you don't need anything</span>
+<span title="00:06:39.650" data-start="00:06:39.650" data-video="mainVideo-canvas">for Canvas.</span>
+<span title="00:06:40.450" data-start="00:06:40.450" data-video="mainVideo-canvas">So in that way it is much more easily</span>
+<span title="00:06:43.510" data-start="00:06:43.510" data-video="mainVideo-canvas">cross-platform because it's just ARGB32 pixel data.</span>
+<span title="00:06:47.840" data-start="00:06:47.840" data-video="mainVideo-canvas">Second thing is that we need it to be able to</span>
+<span title="00:06:50.430" data-start="00:06:50.430" data-video="mainVideo-canvas">be manipulated outside of Emacs Lisp.</span>
+<span title="00:06:54.300" data-start="00:06:54.300" data-video="mainVideo-canvas">It could be done within Emacs Lisp as well,</span>
+<span title="00:06:56.760" data-start="00:06:56.760" data-video="mainVideo-canvas">but we additionally need it to be able to be</span>
+<span title="00:07:00.040" data-start="00:07:00.040" data-video="mainVideo-canvas">manipulated outside of Emacs Lisp because of the</span>
+<span title="00:07:02.490" data-start="00:07:02.490" data-video="mainVideo-canvas">reasons I shared here. Yeah.</span>
+<span title="00:07:07.370" data-start="00:07:07.370" data-video="mainVideo-canvas">So that's what Canvas does.</span>
+<span title="00:07:10.830" data-start="00:07:10.830" data-video="mainVideo-canvas">That's the problem Canvas solves is: that you can</span>
+<span title="00:07:15.220" data-start="00:07:15.220" data-video="mainVideo-canvas">have raw pixel data, and you can manipulate that</span>
+<span title="00:07:18.070" data-start="00:07:18.070" data-video="mainVideo-canvas">raw pixel data without getting bogged down by</span>
+<span title="00:07:21.440" data-start="00:07:21.440" data-video="mainVideo-canvas">Emacs Lisp.</span>
+<span title="00:07:23.050" data-start="00:07:23.050" data-video="mainVideo-canvas">Of course, a much more detailed answer would</span>
+<span title="00:07:24.760" data-start="00:07:24.760" data-video="mainVideo-canvas">be found in this blog that we wrote many months ago.</span>
+<span title="00:07:28.150" data-start="00:07:28.150" data-video="mainVideo-canvas">You can find much more interesting things there.</span></p><p><a href="#mainVideo-canvas" data-start="00:07:32.430" data-video="mainVideo-canvas">[00:07:32.430]</a> <span data-start="00:07:32.430" title="" data-video="mainVideo-canvas">How does it work?</span></p><p><a href="#mainVideo-canvas" data-start="00:07:32.430" data-video="mainVideo-canvas">[00:07:32.430]</a> <span data-start="00:07:32.430" title="" data-video="mainVideo-canvas">But in brief, how it works is that we extended</span>
+<span title="00:07:35.570" data-start="00:07:35.570" data-video="mainVideo-canvas">the dynamic module API.</span>
+<span title="00:07:37.340" data-start="00:07:37.340" data-video="mainVideo-canvas">It is based on Dynamic Module API, which has</span>
+<span title="00:07:40.040" data-start="00:07:40.040" data-video="mainVideo-canvas">been here for almost more than a decade in Emacs.</span>
+<span title="00:07:43.240" data-start="00:07:43.240" data-video="mainVideo-canvas">What the Dynamic Module API allows us is that</span>
+<span title="00:07:47.210" data-start="00:07:47.210" data-video="mainVideo-canvas">we can now view the image at two different levels.</span>
+<span title="00:07:52.160" data-start="00:07:52.160" data-video="mainVideo-canvas">You can view the image as an Emacs Lisp image</span>
+<span title="00:07:55.100" data-start="00:07:55.100" data-video="mainVideo-canvas">spec using the API, Image API, or you can view it</span>
+<span title="00:07:59.660" data-start="00:07:59.660" data-video="mainVideo-canvas">as a normal pixel buffer in C, pixel buffer in</span>
+<span title="00:08:02.780" data-start="00:08:02.780" data-video="mainVideo-canvas">memory, this the same memory buffers that we are</span>
+<span title="00:08:05.530" data-start="00:08:05.530" data-video="mainVideo-canvas">so used to in C.</span>
+<span title="00:08:07.150" data-start="00:08:07.150" data-video="mainVideo-canvas">This would be exposed via the dynamic module API.</span>
+<span title="00:08:12.520" data-start="00:08:12.520" data-video="mainVideo-canvas">So the fact that like we could now view the image</span>
+<span title="00:08:15.950" data-start="00:08:15.950" data-video="mainVideo-canvas">at two these two different levels, this high</span>
+<span title="00:08:18.000" data-start="00:08:18.000" data-video="mainVideo-canvas">level at Emacs Lisp and this lower level in C,</span>
+<span title="00:08:23.310" data-start="00:08:23.310" data-video="mainVideo-canvas">this was what we needed.</span>
+<span title="00:08:26.730" data-start="00:08:26.730" data-video="mainVideo-canvas">Of course, to know more about dynamic modules,</span>
+<span title="00:08:28.510" data-start="00:08:28.510" data-video="mainVideo-canvas">please follow this blog that I wrote almost one</span>
+<span title="00:08:31.460" data-start="00:08:31.460" data-video="mainVideo-canvas">and a half years ago.</span>
+<span title="00:08:33.799" data-start="00:08:33.799" data-video="mainVideo-canvas">Now, what exactly did we extend in this dynamic</span>
+<span title="00:08:36.280" data-start="00:08:36.280" data-video="mainVideo-canvas">module API?</span>
+<span title="00:08:37.010" data-start="00:08:37.010" data-video="mainVideo-canvas">We added this function called canvas data, which</span>
+<span title="00:08:40.630" data-start="00:08:40.630" data-video="mainVideo-canvas">will take a canvas object.</span>
+<span title="00:08:43.250" data-start="00:08:43.250" data-video="mainVideo-canvas">A canvas object is just an image object with an Emacs.</span>
+<span title="00:08:47.260" data-start="00:08:47.260" data-video="mainVideo-canvas">So it's a property list with the image as the car</span>
+<span title="00:08:52.770" data-start="00:08:52.770" data-video="mainVideo-canvas">of the list, image symbol.</span>
+<span title="00:08:55.490" data-start="00:08:55.490" data-video="mainVideo-canvas">Now, what the canvas data function does is that</span>
+<span title="00:08:58.900" data-start="00:08:58.900" data-video="mainVideo-canvas">it takes a Lisp object, it is a Lisp object, and</span>
+<span title="00:09:02.450" data-start="00:09:02.450" data-video="mainVideo-canvas">it gives the access to the underlying pixel</span>
+<span title="00:09:05.910" data-start="00:09:05.910" data-video="mainVideo-canvas">buffer, a pointer to the pixel buffer that is</span>
+<span title="00:09:08.920" data-start="00:09:08.920" data-video="mainVideo-canvas">representing this canvas.</span>
+<span title="00:09:11.760" data-start="00:09:11.760" data-video="mainVideo-canvas">What you can do is you can use this pointer</span>
+<span title="00:09:15.230" data-start="00:09:15.230" data-video="mainVideo-canvas">to manipulate data</span>
+<span title="00:09:17.540" data-start="00:09:17.540" data-video="mainVideo-canvas">of this underlying pixel buffer.</span>
+<span title="00:09:19.320" data-start="00:09:19.320" data-video="mainVideo-canvas">Then once you've manipulated, you can then</span>
+<span title="00:09:21.030" data-start="00:09:21.030" data-video="mainVideo-canvas">call this <code>canvas-refresh</code> function,</span>
+<span title="00:09:22.820" data-start="00:09:22.820" data-video="mainVideo-canvas">which is also there,</span>
+<span title="00:09:25.300" data-start="00:09:25.300" data-video="mainVideo-canvas">and everything will just get refreshed and</span>
+<span title="00:09:28.400" data-start="00:09:28.400" data-video="mainVideo-canvas">updated and works beautifully.</span></p><p><a href="#mainVideo-canvas" data-start="00:09:32.380" data-video="mainVideo-canvas">[00:09:32.380]</a> <span data-start="00:09:32.380" title="" data-video="mainVideo-canvas">Getting started with a canvas</span></p><p><a href="#mainVideo-canvas" data-start="00:09:32.380" data-video="mainVideo-canvas">[00:09:32.380]</a> <span data-start="00:09:32.380" title="" data-video="mainVideo-canvas">But we need to see this in action.</span>
+<span title="00:09:35.980" data-start="00:09:35.980" data-video="mainVideo-canvas">So here is a very simple demo of how Canvas works.</span>
+<span title="00:09:39.670" data-start="00:09:39.670" data-video="mainVideo-canvas">Of course, we have a function, sorry, a variable</span>
+<span title="00:09:42.880" data-start="00:09:42.880" data-video="mainVideo-canvas">for Canvas and a variable to store the data for</span>
+<span title="00:09:47.820" data-start="00:09:47.820" data-video="mainVideo-canvas">the Canvas as a vector.</span>
+<span title="00:09:49.890" data-start="00:09:49.890" data-video="mainVideo-canvas">Because Canvas is literally just taking ARGB32</span>
+<span title="00:09:55.150" data-start="00:09:55.150" data-video="mainVideo-canvas">pixel data, we can represent the pixel data in</span>
+<span title="00:09:59.000" data-start="00:09:59.000" data-video="mainVideo-canvas">Emacs Lisp as a Elisp vector.</span>
+<span title="00:10:02.960" data-start="00:10:02.960" data-video="mainVideo-canvas">So to not get confused, I told you that we</span>
+<span title="00:10:06.130" data-start="00:10:06.130" data-video="mainVideo-canvas">need Canvas to be able to do operations outside</span>
+<span title="00:10:10.110" data-start="00:10:10.110" data-video="mainVideo-canvas">of Emacs Lisp, but that doesn't mean you can't do</span>
+<span title="00:10:12.980" data-start="00:10:12.980" data-video="mainVideo-canvas">it within Emacs Lisp.</span>
+<span title="00:10:15.470" data-start="00:10:15.470" data-video="mainVideo-canvas">This actually was a debate within</span>
+<span title="00:10:17.510" data-start="00:10:17.510" data-video="mainVideo-canvas">emacs-devel while we were working on this patch,</span>
+<span title="00:10:21.760" data-start="00:10:21.760" data-video="mainVideo-canvas">because for a while, initially, we just wanted it to be</span>
+<span title="00:10:25.460" data-start="00:10:25.460" data-video="mainVideo-canvas">done via dynamic modules, but then Richard</span>
+<span title="00:10:28.770" data-start="00:10:28.770" data-video="mainVideo-canvas">Stallman, Eli, and others convinced us that we</span>
+<span title="00:10:32.870" data-start="00:10:32.870" data-video="mainVideo-canvas">shouldn't be breaking from the existing image API.</span>
+<span title="00:10:35.580" data-start="00:10:35.580" data-video="mainVideo-canvas">So the Emacs developer should be able to make a</span>
+<span title="00:10:38.570" data-start="00:10:38.570" data-video="mainVideo-canvas">canvas from pure Elisp if he wants to.</span>
+<span title="00:10:42.560" data-start="00:10:42.560" data-video="mainVideo-canvas">Of course, whether that is a good idea or not is</span>
+<span title="00:10:44.760" data-start="00:10:44.760" data-video="mainVideo-canvas">is is is up to the developer, but we should have</span>
+<span title="00:10:50.200" data-start="00:10:50.200" data-video="mainVideo-canvas">compatibility with the existing API.</span>
+<span title="00:10:52.690" data-start="00:10:52.690" data-video="mainVideo-canvas">So what that means is that you can create a very,</span>
+<span title="00:10:57.360" data-start="00:10:57.360" data-video="mainVideo-canvas">very easy vector.</span>
+<span title="00:10:59.030" data-start="00:10:59.030" data-video="mainVideo-canvas">This is a hundred by hundred vector of this</span>
+<span title="00:11:01.510" data-start="00:11:01.510" data-video="mainVideo-canvas">particular pixel, and then we just specify.</span>
+<span title="00:11:05.860" data-start="00:11:05.860" data-video="mainVideo-canvas">This is an image specification, just as any</span>
+<span title="00:11:08.110" data-start="00:11:08.110" data-video="mainVideo-canvas">image specification with an Emacs, with type</span>
+<span title="00:11:11.290" data-start="00:11:11.290" data-video="mainVideo-canvas">canvas.</span>
+<span title="00:11:12.150" data-start="00:11:12.150" data-video="mainVideo-canvas">We provide an ID to it.</span>
+<span title="00:11:14.090" data-start="00:11:14.090" data-video="mainVideo-canvas">This is for uniqueness.</span>
+<span title="00:11:15.600" data-start="00:11:15.600" data-video="mainVideo-canvas">We need similar looking canvases because now we</span>
+<span title="00:11:19.740" data-start="00:11:19.740" data-video="mainVideo-canvas">don't have uniqueness by data, but we have</span>
+<span title="00:11:24.390" data-start="00:11:24.390" data-video="mainVideo-canvas">uniqueness by ID.</span>
+<span title="00:11:25.740" data-start="00:11:25.740" data-video="mainVideo-canvas">So that is much more efficient.</span>
+<span title="00:11:27.790" data-start="00:11:27.790" data-video="mainVideo-canvas">And the other interesting thing is that we need</span>
+<span title="00:11:32.780" data-start="00:11:32.780" data-video="mainVideo-canvas">to now provide the data as a vector.</span>
+<span title="00:11:36.300" data-start="00:11:36.300" data-video="mainVideo-canvas">So we unquote the vector so that this will be</span>
+<span title="00:11:40.100" data-start="00:11:40.100" data-video="mainVideo-canvas">part of here.</span>
+<span title="00:11:41.660" data-start="00:11:41.660" data-video="mainVideo-canvas">Right?</span>
+<span title="00:11:42.240" data-start="00:11:42.240" data-video="mainVideo-canvas">So if I evaluated everything up until this, and</span>
+<span title="00:11:48.180" data-start="00:11:48.180" data-video="mainVideo-canvas">if we go to IELM, and if you look at what a test</span>
+<span title="00:11:53.730" data-start="00:11:53.730" data-video="mainVideo-canvas">canvas looks like, it's going to be like this.</span>
+<span title="00:11:59.230" data-start="00:11:59.230" data-video="mainVideo-canvas">It's again as a plist, exactly what we specified,</span>
+<span title="00:12:04.110" data-start="00:12:04.110" data-video="mainVideo-canvas">but now the uncoded test canvas vec has expanded</span>
+<span title="00:12:09.540" data-start="00:12:09.540" data-video="mainVideo-canvas">to this vector.</span>
+<span title="00:12:10.100" data-start="00:12:10.100" data-video="mainVideo-canvas">So this is a vector containing pixels of this</span>
+<span title="00:12:15.750" data-start="00:12:15.750" data-video="mainVideo-canvas">particular canvas.</span>
+<span title="00:12:18.220" data-start="00:12:18.220" data-video="mainVideo-canvas">Now, if we evaluate everything number nil here,</span>
+<span title="00:12:22.850" data-start="00:12:22.850" data-video="mainVideo-canvas">you'll see that you'll get a red 100 by 100 pixel</span>
+<span title="00:12:27.650" data-start="00:12:27.650" data-video="mainVideo-canvas">rectangle square, and it just works.</span>
+<span title="00:12:32.370" data-start="00:12:32.370" data-video="mainVideo-canvas">The data for this particular canvas lives in</span>
+<span title="00:12:36.140" data-start="00:12:36.140" data-video="mainVideo-canvas">this vector.</span>
+<span title="00:12:37.830" data-start="00:12:37.830" data-video="mainVideo-canvas">Now, this is not the most interesting thing that</span>
+<span title="00:12:39.430" data-start="00:12:39.430" data-video="mainVideo-canvas">you can have, because you can have this within</span>
+<span title="00:12:41.740" data-start="00:12:41.740" data-video="mainVideo-canvas">SVGs, of course.</span>
+<span title="00:12:43.380" data-start="00:12:43.380" data-video="mainVideo-canvas">But the interesting thing comes when... So here we</span>
+<span title="00:12:46.120" data-start="00:12:46.120" data-video="mainVideo-canvas">have a loop.</span>
+<span title="00:12:47.930" data-start="00:12:47.930" data-video="mainVideo-canvas">Because remember, this is graphics</span>
+<span title="00:12:50.150" data-start="00:12:50.150" data-video="mainVideo-canvas">programming 101.</span>
+<span title="00:12:52.260" data-start="00:12:52.260" data-video="mainVideo-canvas">When you have just pixel data, how do you</span>
+<span title="00:12:55.440" data-start="00:12:55.440" data-video="mainVideo-canvas">graphically interact?</span>
+<span title="00:12:56.770" data-start="00:12:56.770" data-video="mainVideo-canvas">Well, you just go to the pixel array and you</span>
+<span title="00:13:00.390" data-start="00:13:00.390" data-video="mainVideo-canvas">change the pixels.</span>
+<span title="00:13:02.450" data-start="00:13:02.450" data-video="mainVideo-canvas">This is exactly what we do.</span>
+<span title="00:13:03.660" data-start="00:13:03.660" data-video="mainVideo-canvas">So in this loop, we use a set because this is an array,</span>
+<span title="00:13:08.030" data-start="00:13:08.030" data-video="mainVideo-canvas">and we get the data vector.</span>
+<span title="00:13:12.070" data-start="00:13:12.070" data-video="mainVideo-canvas">In the data vector, I just do this operation</span>
+<span title="00:13:16.610" data-start="00:13:16.610" data-video="mainVideo-canvas">and I add a new pixel.</span>
+<span title="00:13:18.690" data-start="00:13:18.690" data-video="mainVideo-canvas">So I'm changing the color of certain pixels in</span>
+<span title="00:13:22.360" data-start="00:13:22.360" data-video="mainVideo-canvas">this particular image.</span>
+<span title="00:13:24.580" data-start="00:13:24.580" data-video="mainVideo-canvas">If I evaluate it, and you can see the image</span>
+<span title="00:13:29.170" data-start="00:13:29.170" data-video="mainVideo-canvas">has changed, which means we have added some some</span>
+<span title="00:13:33.570" data-start="00:13:33.570" data-video="mainVideo-canvas">white pixels in it.</span>
+<span title="00:13:35.420" data-start="00:13:35.420" data-video="mainVideo-canvas">Now it's not visible.</span>
+<span title="00:13:36.800" data-start="00:13:36.800" data-video="mainVideo-canvas">Another interesting thing is that because Canvas</span>
+<span title="00:13:39.310" data-start="00:13:39.310" data-video="mainVideo-canvas">supports the image API, so everything written in</span>
+<span title="00:13:44.310" data-start="00:13:44.310" data-video="mainVideo-canvas">image.el just works out of the box.</span>
+<span title="00:13:46.720" data-start="00:13:46.720" data-video="mainVideo-canvas">So if I do <code>image-increase-size</code>, I can just</span>
+<span title="00:13:51.280" data-start="00:13:51.280" data-video="mainVideo-canvas">increase the size of this image, and it will be</span>
+<span title="00:13:54.430" data-start="00:13:54.430" data-video="mainVideo-canvas">scaled just as any image would have been scaled</span>
+<span title="00:13:58.410" data-start="00:13:58.410" data-video="mainVideo-canvas">with an Emacs.</span>
+<span title="00:14:00.670" data-start="00:14:00.670" data-video="mainVideo-canvas">So this is how Emacs really works.</span>
+<span title="00:14:07.460" data-start="00:14:07.460" data-video="mainVideo-canvas">It's fantastic that we can have both an efficient</span>
+<span title="00:14:11.050" data-start="00:14:11.050" data-video="mainVideo-canvas">way to do images without breaking this core image</span>
+<span title="00:14:15.980" data-start="00:14:15.980" data-video="mainVideo-canvas">functionality within Emacs.</span>
+<span title="00:14:20.640" data-start="00:14:20.640" data-video="mainVideo-canvas">That's how you create a basic canvas.</span></p><p><a href="#mainVideo-canvas" data-start="00:14:23.300" data-video="mainVideo-canvas">[00:14:23.300]</a> <span data-start="00:14:23.300" title="" data-video="mainVideo-canvas">Metaballs in Emacs</span></p><p><a href="#mainVideo-canvas" data-start="00:14:23.300" data-video="mainVideo-canvas">[00:14:23.300]</a> <span data-start="00:14:23.300" title="" data-video="mainVideo-canvas">Now I have something much more interesting to</span>
+<span title="00:14:26.080" data-start="00:14:26.080" data-video="mainVideo-canvas">show you that I made specifically for the</span>
+<span title="00:14:28.510" data-start="00:14:28.510" data-video="mainVideo-canvas">conference.</span>
+<span title="00:14:30.090" data-start="00:14:30.090" data-video="mainVideo-canvas">So we have this interesting concept, not exactly</span>
+<span title="00:14:34.780" data-start="00:14:34.780" data-video="mainVideo-canvas">a concept... It's almost like a demo that every</span>
+<span title="00:14:37.720" data-start="00:14:37.720" data-video="mainVideo-canvas">graphics programming person does,</span>
+<span title="00:14:41.860" data-start="00:14:41.860" data-video="mainVideo-canvas">which are metaballs. I created metaballs with</span>
+<span title="00:14:46.880" data-start="00:14:46.880" data-video="mainVideo-canvas">within Emacs using Canvas, and you'll see in a</span>
+<span title="00:14:51.860" data-start="00:14:51.860" data-video="mainVideo-canvas">bit how they look like.</span>
+<span title="00:14:55.260" data-start="00:14:55.260" data-video="mainVideo-canvas">So these are metaballs.</span>
+<span title="00:14:57.630" data-start="00:14:57.630" data-video="mainVideo-canvas">You have seen them probably elsewhere, and you</span>
+<span title="00:15:00.210" data-start="00:15:00.210" data-video="mainVideo-canvas">can see the fact that I am moving them around</span>
+<span title="00:15:03.530" data-start="00:15:03.530" data-video="mainVideo-canvas">with my canvas, and it just works.</span>
+<span title="00:15:07.050" data-start="00:15:07.050" data-video="mainVideo-canvas">There's, there's no lag, there's no graphical issues.</span>
+<span title="00:15:11.470" data-start="00:15:11.470" data-video="mainVideo-canvas">It just works.</span>
+<span title="00:15:15.370" data-start="00:15:15.370" data-video="mainVideo-canvas">It follows my mouse, so the canvas is actually</span>
+<span title="00:15:19.030" data-start="00:15:19.030" data-video="mainVideo-canvas">tracking my mouse, and it's updating the position</span>
+<span title="00:15:22.010" data-start="00:15:22.010" data-video="mainVideo-canvas">in real time, and it's not getting affected by anything.</span>
+<span title="00:15:26.620" data-start="00:15:26.620" data-video="mainVideo-canvas">It's not getting slow, and it just works.</span>
+<span title="00:15:31.480" data-start="00:15:31.480" data-video="mainVideo-canvas">But the interesting thing is not just this,</span>
+<span title="00:15:33.840" data-start="00:15:33.840" data-video="mainVideo-canvas">because this is just a block of graphics.</span>
+<span title="00:15:38.420" data-start="00:15:38.420" data-video="mainVideo-canvas">That's not very Emacs-like.</span>
+<span title="00:15:40.340" data-start="00:15:40.340" data-video="mainVideo-canvas">The spirit of Emacs is in integrations, is in</span>
+<span title="00:15:44.990" data-start="00:15:44.990" data-video="mainVideo-canvas">multiple things being integrated. Right.</span>
+<span title="00:15:47.420" data-start="00:15:47.420" data-video="mainVideo-canvas">So just showcasing this within a particular part</span>
+<span title="00:15:51.740" data-start="00:15:51.740" data-video="mainVideo-canvas">of the buffer is not that interesting.</span>
+<span title="00:15:53.520" data-start="00:15:53.520" data-video="mainVideo-canvas">What you need is for it to interact with other things.</span>
+<span title="00:15:56.890" data-start="00:15:56.890" data-video="mainVideo-canvas">Right? So the interesting thing about this particular</span>
+<span title="00:16:04.010" data-start="00:16:04.010" data-video="mainVideo-canvas">set of balls is that they are actually</span>
+<span title="00:16:06.410" data-start="00:16:06.410" data-video="mainVideo-canvas">representing buffers within Emacs.</span>
+<span title="00:16:10.830" data-start="00:16:10.830" data-video="mainVideo-canvas">So if you don't believe me, if I do <code>list-buffers</code>, right?</span>
+<span title="00:16:15.760" data-start="00:16:15.760" data-video="mainVideo-canvas">And if I... yes.</span>
+<span title="00:16:17.980" data-start="00:16:17.980" data-video="mainVideo-canvas">So <code>list-buffers</code> has five buffers in it.</span>
+<span title="00:16:23.250" data-start="00:16:23.250" data-video="mainVideo-canvas">Of course, including buffer list, that is six buffers.</span>
+<span title="00:16:26.490" data-start="00:16:26.490" data-video="mainVideo-canvas">You will see there are six balls here,</span>
+<span title="00:16:30.040" data-start="00:16:30.040" data-video="mainVideo-canvas">including this particular meta ball.</span>
+<span title="00:16:32.520" data-start="00:16:32.520" data-video="mainVideo-canvas">So the ball that is always on my cursor when I'm</span>
+<span title="00:16:35.320" data-start="00:16:35.320" data-video="mainVideo-canvas">moving it, that is the current ball, current buffer.</span>
+<span title="00:16:38.290" data-start="00:16:38.290" data-video="mainVideo-canvas">Right?</span>
+<span title="00:16:39.610" data-start="00:16:39.610" data-video="mainVideo-canvas">Now, if I take my cursor to these balls, look at</span>
+<span title="00:16:43.180" data-start="00:16:43.180" data-video="mainVideo-canvas">the echo area.</span>
+<span title="00:16:44.770" data-start="00:16:44.770" data-video="mainVideo-canvas">The echo area will show you which buffer this</span>
+<span title="00:16:48.140" data-start="00:16:48.140" data-video="mainVideo-canvas">ball corresponds to.</span>
+<span title="00:16:50.190" data-start="00:16:50.190" data-video="mainVideo-canvas">So these balls really indeed are representing</span>
+<span title="00:16:53.210" data-start="00:16:53.210" data-video="mainVideo-canvas">buffers within Emacs.</span>
+<span title="00:16:56.970" data-start="00:16:56.970" data-video="mainVideo-canvas">Something much more interesting that goes further</span>
+<span title="00:16:59.980" data-start="00:16:59.980" data-video="mainVideo-canvas">is if that we go to the scratch buffer, right?</span>
+<span title="00:17:03.680" data-start="00:17:03.680" data-video="mainVideo-canvas">Let me just showcase fully.</span>
+<span title="00:17:06.400" data-start="00:17:06.400" data-video="mainVideo-canvas">If I start typing, "Hello EmacsConf, I am really</span>
+<span title="00:17:11.339" data-start="00:17:11.339" data-video="mainVideo-canvas">happy to be here."</span>
+<span title="00:17:12.680" data-start="00:17:12.680" data-video="mainVideo-canvas">You can see that the canvas is changing</span>
+<span title="00:17:18.920" data-start="00:17:18.920" data-video="mainVideo-canvas">the ball that is representing this particular buffer.</span>
+<span title="00:17:22.510" data-start="00:17:22.510" data-video="mainVideo-canvas">Right, as I write further, the ball that green</span>
+<span title="00:17:26.030" data-start="00:17:26.030" data-video="mainVideo-canvas">ball is going to increase in its size.</span>
+<span title="00:17:28.910" data-start="00:17:28.910" data-video="mainVideo-canvas">It's swelling, and it's just beautiful the way it</span>
+<span title="00:17:34.580" data-start="00:17:34.580" data-video="mainVideo-canvas">keeps changing.</span>
+<span title="00:17:35.890" data-start="00:17:35.890" data-video="mainVideo-canvas">Of course, you wouldn't see after I stopped typing.</span>
+<span title="00:17:38.330" data-start="00:17:38.330" data-video="mainVideo-canvas">You wouldn't see that much of a change because I</span>
+<span title="00:17:40.900" data-start="00:17:40.900" data-video="mainVideo-canvas">didn't really type that many things.</span>
+<span title="00:17:42.550" data-start="00:17:42.550" data-video="mainVideo-canvas">But the idea is that the ball is supposed to</span>
+<span title="00:17:46.210" data-start="00:17:46.210" data-video="mainVideo-canvas">change in size as the buffer size increases.</span>
+<span title="00:17:51.080" data-start="00:17:51.080" data-video="mainVideo-canvas">So if I open actually a very big buffer, let's</span>
+<span title="00:17:54.420" data-start="00:17:54.420" data-video="mainVideo-canvas">say we open emacs master image.c, which is like a</span>
+<span title="00:17:59.890" data-start="00:17:59.890" data-video="mainVideo-canvas">one megabyte file.</span>
+<span title="00:18:03.220" data-start="00:18:03.220" data-video="mainVideo-canvas">It's like a huge, huge buffer.</span>
+<span title="00:18:06.510" data-start="00:18:06.510" data-video="mainVideo-canvas">If I remember, around like display line numbers</span>
+<span title="00:18:10.690" data-start="00:18:10.690" data-video="mainVideo-canvas">mode, it's 13,000, yes.</span>
+<span title="00:18:13.830" data-start="00:18:13.830" data-video="mainVideo-canvas">13,000 lines long.</span>
+<span title="00:18:17.670" data-start="00:18:17.670" data-video="mainVideo-canvas">And you can see the ball that is representing</span>
+<span title="00:18:22.790" data-start="00:18:22.790" data-video="mainVideo-canvas">this is actually the pink one.</span>
+<span title="00:18:25.630" data-start="00:18:25.630" data-video="mainVideo-canvas">You can see I hover over it and the echo area</span>
+<span title="00:18:28.440" data-start="00:18:28.440" data-video="mainVideo-canvas">says image.c and it's bigger than</span>
+<span title="00:18:33.600" data-start="00:18:33.600" data-video="mainVideo-canvas">every other ball because it is very big.</span>
+<span title="00:18:36.090" data-start="00:18:36.090" data-video="mainVideo-canvas">Similarly, if I open xdisp.c, it is also a very</span>
+<span title="00:18:42.210" data-start="00:18:42.210" data-video="mainVideo-canvas">big ball. I forgot which one is xdisp.c.</span>
+<span title="00:18:48.430" data-start="00:18:48.430" data-video="mainVideo-canvas">Yes, it's another, this one.</span>
+<span title="00:18:50.450" data-start="00:18:50.450" data-video="mainVideo-canvas">So xdisp.c has also a very huge size.</span>
+<span title="00:18:56.430" data-start="00:18:56.430" data-video="mainVideo-canvas">The size gets updated in real time, as we saw.</span>
+<span title="00:19:02.090" data-start="00:19:02.090" data-video="mainVideo-canvas">So yeah, but that's not all.</span>
+<span title="00:19:06.650" data-start="00:19:06.650" data-video="mainVideo-canvas">If I am in this buffer and I want to change</span>
+<span title="00:19:09.180" data-start="00:19:09.180" data-video="mainVideo-canvas">buffers from this particular canvas, I can just</span>
+<span title="00:19:13.160" data-start="00:19:13.160" data-video="mainVideo-canvas">pick a ball and click on it.</span>
+<span title="00:19:16.020" data-start="00:19:16.020" data-video="mainVideo-canvas">If I click on it, it will open the buffer for me.</span>
+<span title="00:19:19.400" data-start="00:19:19.400" data-video="mainVideo-canvas">So, it's very interactive.</span>
+<span title="00:19:22.060" data-start="00:19:22.060" data-video="mainVideo-canvas">And if I xdisp.c, it gets opened.</span>
+<span title="00:19:25.760" data-start="00:19:25.760" data-video="mainVideo-canvas">If I open buffer list, it'll open buffer list,</span>
+<span title="00:19:29.230" data-start="00:19:29.230" data-video="mainVideo-canvas">the splash screen, and so on.</span>
+<span title="00:19:33.200" data-start="00:19:33.200" data-video="mainVideo-canvas">So you can click on these things and you can open them.</span>
+<span title="00:19:37.600" data-start="00:19:37.600" data-video="mainVideo-canvas">But that's not all.</span></p><p><a href="#mainVideo-canvas" data-start="00:19:39.810" data-video="mainVideo-canvas">[00:19:39.810]</a> <span data-start="00:19:39.810" title="" data-video="mainVideo-canvas">Customization and hot reloading</span></p><p><a href="#mainVideo-canvas" data-start="00:19:39.810" data-video="mainVideo-canvas">[00:19:39.810]</a> <span data-start="00:19:39.810" title="" data-video="mainVideo-canvas">I will do customize and let me search meta balls.</span>
+<span title="00:19:46.840" data-start="00:19:46.840" data-video="mainVideo-canvas">So this is the customize menu for this thing that</span>
+<span title="00:19:50.550" data-start="00:19:50.550" data-video="mainVideo-canvas">I've written.</span>
+<span title="00:19:52.050" data-start="00:19:52.050" data-video="mainVideo-canvas">And it's going to be very fascinating.</span>
+<span title="00:19:57.370" data-start="00:19:57.370" data-video="mainVideo-canvas">So these are customizable variables.</span>
+<span title="00:20:00.510" data-start="00:20:00.510" data-video="mainVideo-canvas">If I increase the speed to seven... You can</span>
+<span title="00:20:04.160" data-start="00:20:04.160" data-video="mainVideo-canvas">already see as I type, the customize buffer is</span>
+<span title="00:20:07.650" data-start="00:20:07.650" data-video="mainVideo-canvas">also presented in the metaballs, so it's getting swollen.</span>
+<span title="00:20:11.640" data-start="00:20:11.640" data-video="mainVideo-canvas">But if I click on apply, speed increased</span>
+<span title="00:20:15.610" data-start="00:20:15.610" data-video="mainVideo-canvas">immediately without anything blocking Emacs.</span>
+<span title="00:20:20.570" data-start="00:20:20.570" data-video="mainVideo-canvas">It just increased immediately.</span>
+<span title="00:20:22.100" data-start="00:20:22.100" data-video="mainVideo-canvas">And it can, if I increase further 17, you can see</span>
+<span title="00:20:26.960" data-start="00:20:26.960" data-video="mainVideo-canvas">that it doesn't block Emacs even to process the</span>
+<span title="00:20:35.320" data-start="00:20:35.320" data-video="mainVideo-canvas">and the customized variables changing.</span>
+<span title="00:20:37.880" data-start="00:20:37.880" data-video="mainVideo-canvas">Right.</span>
+<span title="00:20:38.440" data-start="00:20:38.440" data-video="mainVideo-canvas">Similarly, we can change the glow a bit if we</span>
+<span title="00:20:41.080" data-start="00:20:41.080" data-video="mainVideo-canvas">want things to glow a bit more.</span>
+<span title="00:20:43.200" data-start="00:20:43.200" data-video="mainVideo-canvas">And if we want the rim width to be a bit more, a</span>
+<span title="00:20:45.850" data-start="00:20:45.850" data-video="mainVideo-canvas">bit less, maybe that'll look nice. Yes.</span>
+<span title="00:20:52.050" data-start="00:20:52.050" data-video="mainVideo-canvas">So the fact that I can just customize it and it</span>
+<span title="00:20:56.610" data-start="00:20:56.610" data-video="mainVideo-canvas">just immediately, immediately changes.</span>
+<span title="00:20:59.760" data-start="00:20:59.760" data-video="mainVideo-canvas">This is what everyone else in outside of Emacs</span>
+<span title="00:21:04.380" data-start="00:21:04.380" data-video="mainVideo-canvas">world consider hot reloading.</span>
+<span title="00:21:07.230" data-start="00:21:07.230" data-video="mainVideo-canvas">But hot reloading has always been with us.</span>
+<span title="00:21:11.820" data-start="00:21:11.820" data-video="mainVideo-canvas">Lisp is hot reloading from its birth.</span>
+<span title="00:21:15.340" data-start="00:21:15.340" data-video="mainVideo-canvas">Lisp has always been like this.</span>
+<span title="00:21:17.250" data-start="00:21:17.250" data-video="mainVideo-canvas">It's the REPL.</span>
+<span title="00:21:18.480" data-start="00:21:18.480" data-video="mainVideo-canvas">REPL always gives you feedback.</span>
+<span title="00:21:21.400" data-start="00:21:21.400" data-video="mainVideo-canvas">This is what I wanted to show with Canvas</span>
+<span title="00:21:25.200" data-start="00:21:25.200" data-video="mainVideo-canvas">that Canvas should not be just this block of</span>
+<span title="00:21:27.580" data-start="00:21:27.580" data-video="mainVideo-canvas">text that is just showing something, because that</span>
+<span title="00:21:31.980" data-start="00:21:31.980" data-video="mainVideo-canvas">is not that interesting.</span>
+<span title="00:21:32.960" data-start="00:21:32.960" data-video="mainVideo-canvas">Of course, it is interesting the fact that Emacs</span>
+<span title="00:21:35.530" data-start="00:21:35.530" data-video="mainVideo-canvas">has capacity now to show these extremely fancy</span>
+<span title="00:21:39.540" data-start="00:21:39.540" data-video="mainVideo-canvas">animations and fancy graphics.</span>
+<span title="00:21:42.180" data-start="00:21:42.180" data-video="mainVideo-canvas">But the spirit of Canvas really comes out within</span>
+<span title="00:21:46.000" data-start="00:21:46.000" data-video="mainVideo-canvas">Emacs when it embodies this liveliness from Lisp.</span>
+<span title="00:21:51.760" data-start="00:21:51.760" data-video="mainVideo-canvas">The fact that I can change something within Lisp,</span>
+<span title="00:21:54.230" data-start="00:21:54.230" data-video="mainVideo-canvas">and Canvas can just pick that up and showcase that.</span>
+<span title="00:21:59.230" data-start="00:21:59.230" data-video="mainVideo-canvas">So all of these customizable variables can be</span>
+<span title="00:22:01.860" data-start="00:22:01.860" data-video="mainVideo-canvas">changed and they get changed in real time.</span>
+<span title="00:22:05.270" data-start="00:22:05.270" data-video="mainVideo-canvas">If we go really fancy and increase the speed a</span>
+<span title="00:22:09.530" data-start="00:22:09.530" data-video="mainVideo-canvas">bit more, you can see how the balls get all frenzied.</span>
+<span title="00:22:15.860" data-start="00:22:15.860" data-video="mainVideo-canvas">Yeah, let's decrease the speed just for current usages.</span>
+<span title="00:22:22.360" data-start="00:22:22.360" data-video="mainVideo-canvas">Yes, and you can see that it just works.</span>
+<span title="00:22:29.610" data-start="00:22:29.610" data-video="mainVideo-canvas">Interestingly, if I do <code>M-x kill-buffer</code> and</span>
+<span title="00:22:33.150" data-start="00:22:33.150" data-video="mainVideo-canvas">press <code>RET</code>, you see how that ball just died?</span>
+<span title="00:22:39.810" data-start="00:22:39.810" data-video="mainVideo-canvas">That's that happens when you kill a buffer.</span>
+<span title="00:22:42.830" data-start="00:22:42.830" data-video="mainVideo-canvas">If I kill this buffer as well, you'll see that</span>
+<span title="00:22:48.260" data-start="00:22:48.260" data-video="mainVideo-canvas">that ball just died.</span>
+<span title="00:22:51.390" data-start="00:22:51.390" data-video="mainVideo-canvas">We can further kill this buffer as well.</span>
+<span title="00:22:59.480" data-start="00:22:59.480" data-video="mainVideo-canvas">It just dies in a beautiful way.</span>
+<span title="00:23:04.440" data-start="00:23:04.440" data-video="mainVideo-canvas">So that is metaballs within Emacs.</span>
+<span title="00:23:09.160" data-start="00:23:09.160" data-video="mainVideo-canvas">It didn't take that much to actually make this.</span>
+<span title="00:23:12.430" data-start="00:23:12.430" data-video="mainVideo-canvas">If you look at the code, it's around like... If I</span>
+<span title="00:23:17.790" data-start="00:23:17.790" data-video="mainVideo-canvas">open, yes, it's around 88 lines of Emacs Lisp and</span>
+<span title="00:23:24.630" data-start="00:23:24.630" data-video="mainVideo-canvas">around 200.</span>
+<span title="00:23:27.150" data-start="00:23:27.150" data-video="mainVideo-canvas">There's a lot of boilerplate,</span>
+<span title="00:23:29.090" data-start="00:23:29.090" data-video="mainVideo-canvas">of course, but about 200 lines of actual code has</span>
+<span title="00:23:32.900" data-start="00:23:32.900" data-video="mainVideo-canvas">gone into this.</span>
+<span title="00:23:34.140" data-start="00:23:34.140" data-video="mainVideo-canvas">The fact that you can do this now with</span>
+<span title="00:23:38.760" data-start="00:23:38.760" data-video="mainVideo-canvas">an Emacs still fascinates me.</span>
+<span title="00:23:42.020" data-start="00:23:42.020" data-video="mainVideo-canvas">Of course, because this is Canvas, you can</span>
+<span title="00:23:48.890" data-start="00:23:48.890" data-video="mainVideo-canvas">yank it, you can kill it, and kill this to the</span>
+<span title="00:23:53.210" data-start="00:23:53.210" data-video="mainVideo-canvas">ring, and everything would work.</span>
+<span title="00:23:55.770" data-start="00:23:55.770" data-video="mainVideo-canvas">So, just to showcase, if I select this region and</span>
+<span title="00:24:01.170" data-start="00:24:01.170" data-video="mainVideo-canvas">yank it, and if I do <code>M-y</code>, you will see this is</span>
+<span title="00:24:05.050" data-start="00:24:05.050" data-video="mainVideo-canvas">yanked and it'll show this.</span>
+<span title="00:24:07.640" data-start="00:24:07.640" data-video="mainVideo-canvas">Because this is a buffer, you will still be</span>
+<span title="00:24:09.870" data-start="00:24:09.870" data-video="mainVideo-canvas">able to manipulate with it within the mini buffer. Yeah.</span></p><p><a href="#mainVideo-canvas" data-start="00:24:16.390" data-video="mainVideo-canvas">[00:24:16.390]</a> <span data-start="00:24:16.390" title="" data-video="mainVideo-canvas">Composable graphics within emacs</span></p><p><a href="#mainVideo-canvas" data-start="00:24:16.390" data-video="mainVideo-canvas">[00:24:16.390]</a> <span data-start="00:24:16.390" title="" data-video="mainVideo-canvas">But the reason I created this demo is:</span>
+<span title="00:24:20.130" data-start="00:24:20.130" data-video="mainVideo-canvas">we already have a lot of demos for Canvas, but</span>
+<span title="00:24:22.550" data-start="00:24:22.550" data-video="mainVideo-canvas">this demo was specifically to show that we need</span>
+<span title="00:24:26.570" data-start="00:24:26.570" data-video="mainVideo-canvas">composable graphics within Emacs.</span>
+<span title="00:24:29.060" data-start="00:24:29.060" data-video="mainVideo-canvas">That is, graphics that doesn't just represent</span>
+<span title="00:24:32.950" data-start="00:24:32.950" data-video="mainVideo-canvas">some image, but it allows us to use Emacs and</span>
+<span title="00:24:38.840" data-start="00:24:38.840" data-video="mainVideo-canvas">especially Emacs Lisp and the entire Emacs</span>
+<span title="00:24:42.550" data-start="00:24:42.550" data-video="mainVideo-canvas">experience to be much more integrated.</span>
+<span title="00:24:45.430" data-start="00:24:45.430" data-video="mainVideo-canvas">Right? We can't have this as just another browser that is just</span>
+<span title="00:24:50.910" data-start="00:24:50.910" data-video="mainVideo-canvas">showing something, but you can't really</span>
+<span title="00:24:54.160" data-start="00:24:54.160" data-video="mainVideo-canvas">interestingly customize it and sort of like have</span>
+<span title="00:24:57.940" data-start="00:24:57.940" data-video="mainVideo-canvas">the liveliness that the rest of Emacs has.</span>
+<span title="00:25:00.800" data-start="00:25:00.800" data-video="mainVideo-canvas">So that is extremely, extremely important.</span>
+<span title="00:25:03.350" data-start="00:25:03.350" data-video="mainVideo-canvas">We created this issue to discuss this on the Pale</span>
+<span title="00:25:07.430" data-start="00:25:07.430" data-video="mainVideo-canvas">repository around like nine months ago.</span>
+<span title="00:25:10.940" data-start="00:25:10.940" data-video="mainVideo-canvas">So if you have ideas about this, please, please</span>
+<span title="00:25:14.150" data-start="00:25:14.150" data-video="mainVideo-canvas">come here and discuss because we're still</span>
+<span title="00:25:16.190" data-start="00:25:16.190" data-video="mainVideo-canvas">figuring out what is the best way to make</span>
+<span title="00:25:19.520" data-start="00:25:19.520" data-video="mainVideo-canvas">graphics composable.</span>
+<span title="00:25:20.530" data-start="00:25:20.530" data-video="mainVideo-canvas">The what I just showed is not really useful.</span>
+<span title="00:25:23.930" data-start="00:25:23.930" data-video="mainVideo-canvas">It's not a useful package.</span>
+<span title="00:25:25.120" data-start="00:25:25.120" data-video="mainVideo-canvas">It's just a very fancy package to show what can</span>
+<span title="00:25:27.840" data-start="00:25:27.840" data-video="mainVideo-canvas">be done.</span>
+<span title="00:25:28.550" data-start="00:25:28.550" data-video="mainVideo-canvas">But the main idea was that, like something like</span>
+<span title="00:25:32.110" data-start="00:25:32.110" data-video="mainVideo-canvas">customize, M-x customize, can have this live</span>
+<span title="00:25:36.310" data-start="00:25:36.310" data-video="mainVideo-canvas">reloading capacity, which is sort of yearned for.</span>
+<span title="00:25:40.890" data-start="00:25:40.890" data-video="mainVideo-canvas">Like, a lot of other people outside of Emacs yearn</span>
+<span title="00:25:43.050" data-start="00:25:43.050" data-video="mainVideo-canvas">for this.</span>
+<span title="00:25:43.740" data-start="00:25:43.740" data-video="mainVideo-canvas">The fact that you can just like have this</span>
+<span title="00:25:45.990" data-start="00:25:45.990" data-video="mainVideo-canvas">customizable interface that like changes your</span>
+<span title="00:25:48.900" data-start="00:25:48.900" data-video="mainVideo-canvas">graphics in real time.</span>
+<span title="00:25:51.270" data-start="00:25:51.270" data-video="mainVideo-canvas">But to us, it should be common sense because we</span>
+<span title="00:25:54.020" data-start="00:25:54.020" data-video="mainVideo-canvas">are within Emacs.</span>
+<span title="00:25:55.450" data-start="00:25:55.450" data-video="mainVideo-canvas">In Emacs, this has always been the case.</span>
+<span title="00:25:58.080" data-start="00:25:58.080" data-video="mainVideo-canvas">So it should similarly be the case for graphics.</span>
+<span title="00:26:01.830" data-start="00:26:01.830" data-video="mainVideo-canvas">There's no reason it should not be.</span></p><p><a href="#mainVideo-canvas" data-start="00:26:05.220" data-video="mainVideo-canvas">[00:26:05.220]</a> <span data-start="00:26:05.220" title="" data-video="mainVideo-canvas">Other applications</span></p><p><a href="#mainVideo-canvas" data-start="00:26:05.220" data-video="mainVideo-canvas">[00:26:05.220]</a> <span data-start="00:26:05.220" title="" data-video="mainVideo-canvas">For the applications of what this has been</span>
+<span title="00:26:09.480" data-start="00:26:09.480" data-video="mainVideo-canvas">applied in, is the fact that of course you can</span>
+<span title="00:26:12.690" data-start="00:26:12.690" data-video="mainVideo-canvas">now play Doom with an Emacs and previously you</span>
+<span title="00:26:15.960" data-start="00:26:15.960" data-video="mainVideo-canvas">had to do some shenanigans.</span>
+<span title="00:26:17.290" data-start="00:26:17.290" data-video="mainVideo-canvas">Now you can just do <code>M-x package-install</code> Doom</span>
+<span title="00:26:19.450" data-start="00:26:19.450" data-video="mainVideo-canvas">game and it will just work.</span>
+<span title="00:26:22.080" data-start="00:26:22.080" data-video="mainVideo-canvas">Thanks to Daniel Mendler for doing this and</span>
+<span title="00:26:26.840" data-start="00:26:26.840" data-video="mainVideo-canvas">maintaining it and pushing it to NonGNU ELPA.</span>
+<span title="00:26:30.160" data-start="00:26:30.160" data-video="mainVideo-canvas">So if you're just on GNU Emacs,</span>
+<span title="00:26:33.152" data-start="00:26:33.152" data-video="mainVideo-canvas"><code>M-x package-install</code> will just work.</span>
+<span title="00:26:35.990" data-start="00:26:35.990" data-video="mainVideo-canvas">Emu Reader, of course, the thing that started</span>
+<span title="00:26:38.470" data-start="00:26:38.470" data-video="mainVideo-canvas">this entire discussion, is going to soon have</span>
+<span title="00:26:41.220" data-start="00:26:41.220" data-video="mainVideo-canvas">Canvas for highlighting.</span>
+<span title="00:26:42.520" data-start="00:26:42.520" data-video="mainVideo-canvas">Actually, the next major release, 0.5.0, is going</span>
+<span title="00:26:46.010" data-start="00:26:46.010" data-video="mainVideo-canvas">to have Canvas, and we're going to have text</span>
+<span title="00:26:48.350" data-start="00:26:48.350" data-video="mainVideo-canvas">selection, highlighting, and all of the other</span>
+<span title="00:26:50.410" data-start="00:26:50.410" data-video="mainVideo-canvas">interactive features that Emacs Reader, Emu</span>
+<span title="00:26:53.530" data-start="00:26:53.530" data-video="mainVideo-canvas">Reader, has always missed.</span>
+<span title="00:26:56.060" data-start="00:26:56.060" data-video="mainVideo-canvas">There's another package, gl-makie.el, which is</span>
+<span title="00:27:00.840" data-start="00:27:00.840" data-video="mainVideo-canvas">how to have interactive plots within Emacs and</span>
+<span title="00:27:03.700" data-start="00:27:03.700" data-video="mainVideo-canvas">that also uses Canvas, and of course there's the</span>
+<span title="00:27:07.850" data-start="00:27:07.850" data-video="mainVideo-canvas">Minad's shader demo, which is that he used Org</span>
+<span title="00:27:11.580" data-start="00:27:11.580" data-video="mainVideo-canvas">babble to have shaders like graphical shaders, so</span>
+<span title="00:27:17.520" data-start="00:27:17.520" data-video="mainVideo-canvas">you can have an Org snippet like a code snippet</span>
+<span title="00:27:20.970" data-start="00:27:20.970" data-video="mainVideo-canvas">with a shader code in it, and you do</span>
+<span title="00:27:23.167" data-start="00:27:23.167" data-video="mainVideo-canvas"><code>C-c C-c</code>, and just within the Org buffer, you see</span>
+<span title="00:27:27.480" data-start="00:27:27.480" data-video="mainVideo-canvas">the shader visualized. It's actually beautiful. You</span>
+<span title="00:27:30.260" data-start="00:27:30.260" data-video="mainVideo-canvas">should try that out. There are some other packages</span>
+<span title="00:27:32.910" data-start="00:27:32.910" data-video="mainVideo-canvas">that I personally do not recommend because they</span>
+<span title="00:27:36.310" data-start="00:27:36.310" data-video="mainVideo-canvas">are extremely vibe-coded, especially the first</span>
+<span title="00:27:38.380" data-start="00:27:38.380" data-video="mainVideo-canvas">two packages.</span>
+<span title="00:27:40.320" data-start="00:27:40.320" data-video="mainVideo-canvas">They're so vibe-coded that you can't really</span>
+<span title="00:27:43.940" data-start="00:27:43.940" data-video="mainVideo-canvas">extend them or customize them.</span>
+<span title="00:27:45.550" data-start="00:27:45.550" data-video="mainVideo-canvas">To me, the spirit of Emacs and Emacs packages are</span>
+<span title="00:27:49.760" data-start="00:27:49.760" data-video="mainVideo-canvas">in them being more extensible and customizable,</span>
+<span title="00:27:53.260" data-start="00:27:53.260" data-video="mainVideo-canvas">and the fact that you can just look at the code</span>
+<span title="00:27:55.340" data-start="00:27:55.340" data-video="mainVideo-canvas">and understand something and extend it.</span>
+<span title="00:27:57.220" data-start="00:27:57.220" data-video="mainVideo-canvas">But in these two packages, especially the Canvas</span>
+<span title="00:27:59.700" data-start="00:27:59.700" data-video="mainVideo-canvas">browser, that is like around 10,000 lines of code.</span>
+<span title="00:28:03.530" data-start="00:28:03.530" data-video="mainVideo-canvas">That to me is just untenable.</span>
+<span title="00:28:05.490" data-start="00:28:05.490" data-video="mainVideo-canvas">So you can see these packages for ideas of</span>
+<span title="00:28:09.210" data-start="00:28:09.210" data-video="mainVideo-canvas">what can be done with Canvas, but the</span>
+<span title="00:28:11.680" data-start="00:28:11.680" data-video="mainVideo-canvas">particular implementations are suboptimal.</span>
+<span title="00:28:15.370" data-start="00:28:15.370" data-video="mainVideo-canvas">Another vibe-coded thing with Canvas is the fact</span>
+<span title="00:28:19.130" data-start="00:28:19.130" data-video="mainVideo-canvas">that the Rust module API, so Emacs module API, is</span>
+<span title="00:28:23.640" data-start="00:28:23.640" data-video="mainVideo-canvas">also done via Rust, so you can write Rust dynamic modules.</span>
+<span title="00:28:27.580" data-start="00:28:27.580" data-video="mainVideo-canvas">Now they support Canvas, but I think the author</span>
+<span title="00:28:31.260" data-start="00:28:31.260" data-video="mainVideo-canvas">also did it with LLMs, so keep that in mind.</span></p><p><a href="#mainVideo-canvas" data-start="00:28:38.440" data-video="mainVideo-canvas">[00:28:38.440]</a> <span data-start="00:28:38.440" title="" data-video="mainVideo-canvas">Contact &amp; collaborate</span></p><p><a href="#mainVideo-canvas" data-start="00:28:38.440" data-video="mainVideo-canvas">[00:28:38.440]</a> <span data-start="00:28:38.440" title="" data-video="mainVideo-canvas">Well, I am extremely happy that I could</span>
+<span title="00:28:42.600" data-start="00:28:42.600" data-video="mainVideo-canvas">contribute this to Emacs, but I want other people</span>
+<span title="00:28:46.270" data-start="00:28:46.270" data-video="mainVideo-canvas">to collaborate and work on this exciting new API.</span>
+<span title="00:28:50.520" data-start="00:28:50.520" data-video="mainVideo-canvas">And if you need any guidance or just, just want</span>
+<span title="00:28:54.740" data-start="00:28:54.740" data-video="mainVideo-canvas">to collaborate on exciting ideas, because we are</span>
+<span title="00:28:57.960" data-start="00:28:57.960" data-video="mainVideo-canvas">working on all sorts of interesting things with</span>
+<span title="00:29:00.440" data-start="00:29:00.440" data-video="mainVideo-canvas">this new functionality, please, please, please</span>
+<span title="00:29:04.320" data-start="00:29:04.320" data-video="mainVideo-canvas">contact me.</span>
+<span title="00:29:05.400" data-start="00:29:05.400" data-video="mainVideo-canvas">Or actually, if you want, you can also join us at</span>
+<span title="00:29:09.030" data-start="00:29:09.030" data-video="mainVideo-canvas">Monadic Sheep, which is just a bunch of hackers</span>
+<span title="00:29:11.870" data-start="00:29:11.870" data-video="mainVideo-canvas">who love Emacs, and we would be happy to have you.</span></p><p><a href="#mainVideo-canvas" data-start="00:29:17.530" data-video="mainVideo-canvas">[00:29:17.530]</a> <span data-start="00:29:17.530" title="" data-video="mainVideo-canvas">Acknowledgments</span></p><p><a href="#mainVideo-canvas" data-start="00:29:17.530" data-video="mainVideo-canvas">[00:29:17.530]</a> <span data-start="00:29:17.530" title="" data-video="mainVideo-canvas">Finally, I would like to thank Daniel Mendler,</span>
+<span title="00:29:21.380" data-start="00:29:21.380" data-video="mainVideo-canvas">without whom none of this would have been possible.</span>
+<span title="00:29:23.970" data-start="00:29:23.970" data-video="mainVideo-canvas">I am really, really indebted to his breadth and</span>
+<span title="00:29:28.040" data-start="00:29:28.040" data-video="mainVideo-canvas">depth of Emacs knowledge, and I learned a lot.</span>
+<span title="00:29:32.500" data-start="00:29:32.500" data-video="mainVideo-canvas">I am very happy that I had this luxury of</span>
+<span title="00:29:35.930" data-start="00:29:35.930" data-video="mainVideo-canvas">being able to learn from one of the most</span>
+<span title="00:29:39.340" data-start="00:29:39.340" data-video="mainVideo-canvas">experienced Emacs developers.</span>
+<span title="00:29:41.380" data-start="00:29:41.380" data-video="mainVideo-canvas">Also the fact that this was my first patch to</span>
+<span title="00:29:44.090" data-start="00:29:44.090" data-video="mainVideo-canvas">Emacs core that Daniel helped and guided with,</span>
+<span title="00:29:48.380" data-start="00:29:48.380" data-video="mainVideo-canvas">so I'm forever going to be indebted to him.</span>
+<span title="00:29:51.440" data-start="00:29:51.440" data-video="mainVideo-canvas">Of course, thanks to Tushar as well, who has</span>
+<span title="00:29:54.500" data-start="00:29:54.500" data-video="mainVideo-canvas">always been supportive and always took initiative</span>
+<span title="00:29:58.190" data-start="00:29:58.190" data-video="mainVideo-canvas">in trying to help do the testing of Canvas when</span>
+<span title="00:30:01.090" data-start="00:30:01.090" data-video="mainVideo-canvas">we were working on the patch.</span>
+<span title="00:30:02.610" data-start="00:30:02.610" data-video="mainVideo-canvas">He also immensely helped in reviewing the</span>
+<span title="00:30:05.410" data-start="00:30:05.410" data-video="mainVideo-canvas">patch and especially documentation.</span>
+<span title="00:30:09.210" data-start="00:30:09.210" data-video="mainVideo-canvas">So thanks to Tushar for that.</span>
+<span title="00:30:10.810" data-start="00:30:10.810" data-video="mainVideo-canvas">Thanks to others from the Monadic Sheep,</span>
+<span title="00:30:12.700" data-start="00:30:12.700" data-video="mainVideo-canvas">because as I was working on the patch, the</span>
+<span title="00:30:14.700" data-start="00:30:14.700" data-video="mainVideo-canvas">Monadic Sheep community always was very supportive.</span>
+<span title="00:30:18.200" data-start="00:30:18.200" data-video="mainVideo-canvas">They gave me different ideas about how</span>
+<span title="00:30:20.390" data-start="00:30:20.390" data-video="mainVideo-canvas">graphical things in Emacs should be like and can</span>
+<span title="00:30:24.420" data-start="00:30:24.420" data-video="mainVideo-canvas">be improved, how other editors or environments</span>
+<span title="00:30:27.260" data-start="00:30:27.260" data-video="mainVideo-canvas">are doing it, and how we can have something</span>
+<span title="00:30:29.340" data-start="00:30:29.340" data-video="mainVideo-canvas">similar, and so on.</span>
+<span title="00:30:31.210" data-start="00:30:31.210" data-video="mainVideo-canvas">Especially, I would like to thank to Untrusem</span>
+<span title="00:30:33.060" data-start="00:30:33.060" data-video="mainVideo-canvas">(Moksh), Marcus Triska, Sergio Pastor.</span>
+<span title="00:30:37.050" data-start="00:30:37.050" data-video="mainVideo-canvas">All of these individuals have helped in their</span>
+<span title="00:30:40.390" data-start="00:30:40.390" data-video="mainVideo-canvas">discussions about ideas.</span>
+<span title="00:30:44.550" data-start="00:30:44.550" data-video="mainVideo-canvas">Thank you.</span>
+<span title="00:30:45.220" data-start="00:30:45.220" data-video="mainVideo-canvas">Thank you, EmacsConf.</span>
+<span title="00:30:46.430" data-start="00:30:46.430" data-video="mainVideo-canvas">Thank you, Emacs maintainers.</span>
+<span title="00:30:47.920" data-start="00:30:47.920" data-video="mainVideo-canvas">Thank you, Emacs developers and the community</span>
+<span title="00:30:50.670" data-start="00:30:50.670" data-video="mainVideo-canvas">for giving me the chance to be part of something so exciting.</span>
+<span title="00:30:54.760" data-start="00:30:54.760" data-video="mainVideo-canvas">Long live Emacs, long live free software.</span></p>
+
+</div></div>

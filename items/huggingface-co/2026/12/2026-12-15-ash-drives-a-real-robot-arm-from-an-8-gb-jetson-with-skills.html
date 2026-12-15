@@ -1,0 +1,122 @@
+<div id="readability-page-1" class="page"><div> 
+<p>In our <a href="https://huggingface.co/blog/MultiverseComputingCAI/ash-a-compact-robot-model">first post</a> we said Ash is built for the edge. Here it is, driving a real arm from a Jetson Orin Nano Super (8 GB), on tasks it learned in simulation.</p>
+<p>We fine-tuned Ash-Droid for the SO-101, a low-cost open-source robot arm. It picks up a pen and puts it in a mug. It hands a snack bar to a person. <strong>We did no teleoperation ourselves: the two tasks come from a custom MuJoCo simulation, a scripted expert and a video model, with no demonstration of either task ever recorded on the real arm.</strong></p>
+<h2>
+	<a id="watch-it" href="#watch-it" rel="nofollow">
+		
+	</a>
+	<span>
+		Watch it
+	</span>
+</h2>
+<p>Two real runs, each controlled end to end by the model. Each clip shows the front camera on the left (a Logitech C920 webcam looking down at the desk) and the wrist camera on the right. Those two images and a text instruction are all the model gets. The model was served on board, on a Jetson Orin Nano Super next to the arm, which also handled the cameras and the motors. No cloud, no GPU server, no one steering.</p>
+<p><strong>"Pick up the pen and put it in the mug."</strong></p>
+
+
+<p><strong>"Hand the bar to the user."</strong> The arm picks up the bar, finds an open hand, places the bar in the palm, and folds back to rest. The target is a moving human hand, so the arm has to stop, open the gripper at the right moment, and get out of the way.</p>
+
+
+<h2>
+	<a id="why-the-jetson-matters" href="#why-the-jetson-matters" rel="nofollow">
+		
+	</a>
+	<span>
+		Why the Jetson matters
+	</span>
+</h2>
+<p>The original π0.5 has 3.62B parameters and does not fit in the memory of the Jetson Orin Nano Super (8 GB), with stock PyTorch or with TensorRT. Ash-Droid has 1.51B parameters, 58% fewer, and runs there.</p>
+<p>As we reported in our first post, Ash-Droid on that board takes 230 ms per decision with TensorRT. A decision is one run of the model, which produces a short sequence of arm movements. The whole board draws about 21 W while doing it, roughly 5 joules per decision. That is a robot brain that fits in the arm's own computer, with no connection to anything else.</p>
+<h2>
+	<a id="how-it-learned-the-tasks" href="#how-it-learned-the-tasks" rel="nofollow">
+		
+	</a>
+	<span>
+		How it learned the tasks
+	</span>
+</h2>
+<p>Ash-Droid learned its skills on a Franka arm. The SO-101 is a different body: small, with a gripper that has a single moving jaw. So Ash needed a new body and a new desk, and simulation supplied the task data.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/68aea9113e6515ab6246bc1a/_csNR6STuTKJBgEQGMBbQ.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/68aea9113e6515ab6246bc1a/_csNR6STuTKJBgEQGMBbQ.png" alt="fig_pipeline"></a></p>
+<ol>
+<li><strong>Digital twin.</strong> We built a custom simulation on MuJoCo, an open-source physics engine, that reproduces the arm, the mat, the objects and the front camera. We calibrated the simulated camera against real frames so the two views match.</li>
+<li><strong>Scripted expert.</strong> In the simulator, a program that knows the exact position of every object performs each task. It also performs the messy parts: re-placing a pen after a bad grasp, retrying a missed pinch, waiting when there is nothing to do. These recovery episodes show the model what to do when things go wrong.</li>
+<li><strong>Photorealistic re-rendering.</strong> Raw simulator images look like simulator images. We re-rendered the episodes into photorealistic video with NVIDIA Cosmos: about 60% styled to look like our actual desk, 40% randomised in lighting, textures and backgrounds.</li>
+<li><strong>Fine-tune.</strong> We fine-tuned Ash-Droid with its usual training objective plus a penalty on jerky motion. The final checkpoint saw 160 simulated episodes per task plus 240 Cosmos-rendered ones, a few hundred in total.</li>
+</ol>
+<p>The starting point: before the simulation stage, the model went through a general SO-101 fine-tune that included public community SO-100/101 datasets. That gave it the basic geometry of the arm. Everything specific to the pen and the bar came from simulation.</p>
+<h2>
+	<a id="speed-in-one-table" href="#speed-in-one-table" rel="nofollow">
+		
+	</a>
+	<span>
+		Speed, in one table
+	</span>
+</h2>
+<p>A robot policy runs in a loop: picture, decision, movement, repeat. A faster model means the arm waits less and acts on a fresher picture. We compared Ash-Droid, using the exact checkpoint from both clips, with the original π0.5 fine-tuned for the SO-101 in the same way, on the same NVIDIA RTX 5080 (a consumer gaming GPU). Both ran in PyTorch bf16 through the same server code that drives the arm, with identical inputs, three alternating runs of 340 timed decisions each.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/68aea9113e6515ab6246bc1a/0KWJ7Hh91Y0api-u4utwY.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/68aea9113e6515ab6246bc1a/0KWJ7Hh91Y0api-u4utwY.png" alt="fig_latency"></a></p>
+<div>
+	<table>
+		<thead><tr>
+<th>NVIDIA RTX 5080, 16 GB</th>
+<th>Original π0.5</th>
+<th>Ash-Droid</th>
+<th></th>
+</tr>
+
+		</thead><tbody><tr>
+<td>Time per decision, median</td>
+<td>131 ms</td>
+<td><strong>78 ms</strong></td>
+<td>1.7× faster</td>
+</tr>
+<tr>
+<td>Time per decision, 99th percentile</td>
+<td>135 ms</td>
+<td><strong>80 ms</strong></td>
+<td>1.7× faster</td>
+</tr>
+<tr>
+<td>GPU memory</td>
+<td>7.6 GB</td>
+<td><strong>3.3 GB</strong></td>
+<td>2.3× smaller</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>The gap is steady from run to run: the three medians were 77.3 to 78.0 ms for Ash-Droid and 130.8 to 131.4 ms for the original. With TensorRT, our first post measured an even larger gap on the DROID versions of the two models: 53.6 ms against 25.7 ms, 2.1× faster.</p>
+<h2>
+	<a id="what-comes-next" href="#what-comes-next" rel="nofollow">
+		
+	</a>
+	<span>
+		What comes next
+	</span>
+</h2>
+<p>The costly part of robotics is data collected by hand. If a physics engine, a scripted expert and a video model can supply the training data for a new arm and a new task, and the model is small enough to live on the arm, more teams can put a capable robot policy on their own hardware.</p>
+<p>This post shows two tasks on one arm and one desk. The Jetson latency and power figures are from the benchmark in our first post. Next we are measuring the success rate over many trials on the real arm, and working on smoother motion and more robust grasping.</p>
+<h2>
+	<a id="where-to-find-the-models" href="#where-to-find-the-models" rel="nofollow">
+		
+	</a>
+	<span>
+		Where to find the models
+	</span>
+</h2>
+<p>Both base models are on Hugging Face: <a href="https://huggingface.co/MultiverseComputingCAI/Ash-DROID">Ash-Droid</a> and <a href="https://huggingface.co/MultiverseComputingCAI/Ash-LIBERO">Ash-Libero</a>. The SO-101 fine-tuned checkpoints are not released yet.</p>
+<p>Want to know more? Write to <a href="mailto:business@multiversecomputing.com" rel="nofollow">business@multiversecomputing.com</a>.</p>
+<h2>
+	<a id="references" href="#references" rel="nofollow">
+		
+	</a>
+	<span>
+		References
+	</span>
+</h2>
+<ul>
+<li>Physical Intelligence et al., <em>π0.5: a Vision-Language-Action Model with Open-World Generalization</em>, arXiv:2504.16054, and the <a href="https://github.com/Physical-Intelligence/openpi" rel="nofollow">openpi repository</a>.</li>
+<li><a href="https://github.com/TheRobotStudio/SO-ARM100" rel="nofollow">SO-ARM100 / SO-101</a>, open-source robot arm.</li>
+<li>NVIDIA Cosmos-Transfer, for photorealistic re-rendering of simulated video.</li>
+<li>MuJoCo physics simulator.</li>
+<li>Our first post: <a href="https://huggingface.co/blog/MultiverseComputingCAI/ash-a-compact-robot-model">Ash: a leading Physical AI model built for the edge</a>.</li>
+</ul>
+</div></div>

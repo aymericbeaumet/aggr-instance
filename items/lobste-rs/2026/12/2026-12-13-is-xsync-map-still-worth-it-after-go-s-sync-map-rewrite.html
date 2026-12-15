@@ -1,0 +1,386 @@
+<div id="readability-page-1" class="page"><div><p>Ever since Go 1.24 quietly replaced the internals of <code>sync.Map</code> with <code>internal/sync.HashTrieMap</code>, a fair question has come up: is <a href="https://github.com/puzpuzpuz/xsync" target="_blank" rel="noopener ugc"><code>xsync.Map</code></a> still faster, or has the standard library caught up?</p>
+<p>The short answer is that the new <code>sync.Map</code> is a massive improvement over the old one, and it is genuinely good now. At the same time, <code>xsync.Map</code> is still noticeably faster across integer keys, string keys, and map sizes from 16 to 100,000 entries, uses 2.2x–3.2x less memory once populated, and offers an API that <code>sync.Map</code> still cannot match.</p>
+<p>I expanded <code>xsync</code>'s comparison benchmarks on Go 1.27.5 - covering <code>xsync.Map</code>, <code>sync.Map</code>, and a <code>sync.RWMutex</code>-guarded built-in <code>map</code> - and documented the full results <a href="https://github.com/puzpuzpuz/xsync/blob/main/SYNC_MAP_COMPARISON.md" target="_blank" rel="noopener ugc"><code>here</code></a>. Here is the short version.</p>
+<h2 id="what-changed-in-syncmap"><a href="#what-changed-in-syncmap" aria-label="Copy link to this section" title="Copy link to this section"></a>What Changed in <code>sync.Map</code></h2>
+<p>Before Go 1.24, <code>sync.Map</code> used a two-map layout: an atomic read-only snapshot paired with a mutex-guarded dirty map. That worked well for read-mostly caches once warmed up, but fell apart under concurrent writes. In our old Go 1.19 benchmarks, <code>sync.Map</code> actually got <em>slower</em> as you added CPU cores on a 75% read / 25% write workload.</p>
+<p>Starting in Go 1.24, <code>sync.Map</code> wraps <code>internal/sync.HashTrieMap[any, any]</code> - a 16-way concurrent hash-trie originally built for Go 1.23's <code>unique</code> package. Reads walk the trie lock-free, writes lock individual trie nodes instead of a global dirty map, there is no warm-up promotion step anymore, and empty trie nodes are pruned right away on delete.</p>
+<p>In the new benchmarks, <code>sync.Map</code> scales nicely across cores even with concurrent writes, and starting from an empty map (<code>NoWarmUp</code>) performs almost identically to a pre-populated map (<code>WarmUp</code>). That alone is a huge win for Go's standard library.</p>
+<h2 id="how-they-compare-on-go-1275"><a href="#how-they-compare-on-go-1275" aria-label="Copy link to this section" title="Copy link to this section"></a>How They Compare on Go 1.27.5</h2>
+<p>All benchmarks below were run on an AMD Ryzen 9 7900 (12 physical cores / 24 threads) with Go 1.27.5, 6 runs per case analyzed with <code>benchstat</code> (every speedup noted below has <code>p = 0.002</code>). Writes are split 50/50 between <code>Store</code> and <code>Delete</code> over uniform random keys.</p>
+<h3 id="string-keys-1000-entries-maphashcomparable"><a href="#string-keys-1000-entries-maphashcomparable" aria-label="Copy link to this section" title="Copy link to this section"></a>String Keys (1,000 Entries, <code>maphash.Comparable</code>)</h3>
+<p>To avoid relying on <code>xsync.Map</code>'s inline integer hasher (<code>hashUint64</code>), let's start with 46–49 byte <code>string</code> keys where <code>xsync.Map</code> hashes every lookup through <code>maphash.Comparable</code> (and stored keys use distinct backing arrays from lookup keys so equality checks cannot short-circuit on pointer identity).</p>
+<p>Across all 42 <code>[string, int]</code> cases (<code>WarmUp</code> and <code>NoWarmUp</code>, 1 to 24 CPUs), <code>xsync.Map</code> had a geomean of <strong>5.72 ns/op (175M ops/s)</strong> versus <strong>8.95 ns/op (112M ops/s)</strong> for <code>sync.Map</code> - <strong>1.57x faster</strong> overall.</p>
+<p>Here is the warmed-up throughput at 1, 12, and 24 CPUs, alongside a plain <code>sync.RWMutex</code> + <code>map[string]int</code> baseline (higher is better):</p>
+<p><img src="https://cdn.hashnode.com/uploads/covers/61c72cae1de80a7fb227e235/5439482f-f855-4dc8-b28d-8fcf2eee50c4.png" alt=""></p><table>
+<thead>
+<tr>
+<th>Workload</th>
+<th>CPUs</th>
+<th><code>xsync.Map</code></th>
+<th><code>sync.Map</code></th>
+<th><code>RWMutex+map</code></th>
+<th><code>xsync</code> vs. <code>sync.Map</code></th>
+<th><code>xsync</code> vs. <code>RWMutex</code></th>
+</tr>
+</thead>
+<tbody><tr>
+<td>100% Reads</td>
+<td>1</td>
+<td>61.8M ops/s</td>
+<td>37.8M ops/s</td>
+<td>58.3M ops/s</td>
+<td><strong>1.63x</strong></td>
+<td>1.06x</td>
+</tr>
+<tr>
+<td>100% Reads</td>
+<td>12</td>
+<td>657.3M ops/s</td>
+<td>415.3M ops/s</td>
+<td>34.1M ops/s</td>
+<td><strong>1.58x</strong></td>
+<td>19.26x</td>
+</tr>
+<tr>
+<td>100% Reads</td>
+<td>24</td>
+<td>655.2M ops/s</td>
+<td>481.4M ops/s</td>
+<td>33.8M ops/s</td>
+<td><strong>1.36x</strong></td>
+<td>19.41x</td>
+</tr>
+<tr>
+<td>99% Reads</td>
+<td>1</td>
+<td>56.7M ops/s</td>
+<td>40.8M ops/s</td>
+<td>50.7M ops/s</td>
+<td><strong>1.39x</strong></td>
+<td>1.12x</td>
+</tr>
+<tr>
+<td>99% Reads</td>
+<td>12</td>
+<td>542.6M ops/s</td>
+<td>367.9M ops/s</td>
+<td>31.8M ops/s</td>
+<td><strong>1.48x</strong></td>
+<td>17.05x</td>
+</tr>
+<tr>
+<td>99% Reads</td>
+<td>24</td>
+<td>683.9M ops/s</td>
+<td>421.3M ops/s</td>
+<td>30.5M ops/s</td>
+<td><strong>1.62x</strong></td>
+<td>22.45x</td>
+</tr>
+<tr>
+<td>90% Reads</td>
+<td>1</td>
+<td>52.7M ops/s</td>
+<td>34.6M ops/s</td>
+<td>48.1M ops/s</td>
+<td><strong>1.52x</strong></td>
+<td>1.10x</td>
+</tr>
+<tr>
+<td>90% Reads</td>
+<td>12</td>
+<td>298.4M ops/s</td>
+<td>176.5M ops/s</td>
+<td>35.5M ops/s</td>
+<td><strong>1.69x</strong></td>
+<td>8.41x</td>
+</tr>
+<tr>
+<td>90% Reads</td>
+<td>24</td>
+<td>359.7M ops/s</td>
+<td>176.9M ops/s</td>
+<td>34.3M ops/s</td>
+<td><strong>2.03x</strong></td>
+<td>10.50x</td>
+</tr>
+<tr>
+<td>75% Reads</td>
+<td>1</td>
+<td>44.7M ops/s</td>
+<td>29.1M ops/s</td>
+<td>43.4M ops/s</td>
+<td><strong>1.54x</strong></td>
+<td>1.03x</td>
+</tr>
+<tr>
+<td>75% Reads</td>
+<td>12</td>
+<td>187.2M ops/s</td>
+<td>98.2M ops/s</td>
+<td>33.6M ops/s</td>
+<td><strong>1.91x</strong></td>
+<td>5.56x</td>
+</tr>
+<tr>
+<td>75% Reads</td>
+<td>24</td>
+<td>218.5M ops/s</td>
+<td>92.6M ops/s</td>
+<td>32.7M ops/s</td>
+<td><strong>2.36x</strong></td>
+<td>6.69x</td>
+</tr>
+</tbody></table>
+<p>Notice how <code>RWMutex+map</code> actually beats <code>sync.Map</code> at 1 CPU (and allocates 0 <code>B/op</code> on steady-state overwrites), then immediately degrades at 2+ CPUs even on 100% reads as <code>RLock</code>/<code>RUnlock</code> bounce the shared reader counter across cores.</p>
+<p>On <code>[int, int]</code> keys (1,000 entries, 42 cases), where <code>xsync.Map</code> also uses its inline <code>hashUint64</code> hasher and avoids interface boxing of integers <code>&gt;= 256</code>, the gap widens further: geomean <strong>3.95 ns/op (253M ops/s)</strong> vs. <strong>7.45 ns/op (134M ops/s)</strong> (<strong>1.89x faster</strong>, ranging from <strong>1.6x to 2.6x</strong>).</p>
+<p>On steady-state allocations at 75% reads, <code>xsync.Map</code> allocates <strong>2–3 B/op</strong> on strings (<strong>1–2 B/op</strong> on ints) compared to <strong>10 B/op</strong> on strings (<strong>8 B/op</strong> on ints) for <code>sync.Map</code> - roughly <strong>3x–4x lower allocation pressure</strong>.</p>
+<h3 id="small-vs-large-maps-16-to-100000-string-entries-no-withpresize"><a href="#small-vs-large-maps-16-to-100000-string-entries-no-withpresize" aria-label="Copy link to this section" title="Copy link to this section"></a>Small vs. Large Maps (16 to 100,000 String Entries, No <code>WithPresize</code>)</h3>
+<p>Another fair question is whether <code>WithPresize</code> or a small L2-resident working set (1,000 keys) skews the numbers. Running both maps with <strong>natural growth from empty</strong> (no <code>WithPresize</code>) across <code>16</code>, <code>1,000</code>, and <code>100,000</code> string entries yields a <strong>1.76x</strong> geomean speedup for <code>xsync.Map</code> across all 36 cases:</p>
+<p><img src="https://cdn.hashnode.com/uploads/covers/61c72cae1de80a7fb227e235/e432e39c-5c4c-44f6-9c86-14c20b745afc.png" alt=""></p><table>
+<thead>
+<tr>
+<th>Entries</th>
+<th>Workload</th>
+<th>CPUs</th>
+<th><code>xsync.Map</code></th>
+<th><code>sync.Map</code></th>
+<th>Speedup</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>16</td>
+<td>100% Reads</td>
+<td>12</td>
+<td>778.3M ops/s</td>
+<td>501.9M ops/s</td>
+<td><strong>1.55x</strong></td>
+</tr>
+<tr>
+<td>16</td>
+<td>90% Reads</td>
+<td>24</td>
+<td>148.9M ops/s</td>
+<td>44.5M ops/s</td>
+<td><strong>3.35x</strong></td>
+</tr>
+<tr>
+<td>16</td>
+<td>75% Reads</td>
+<td>24</td>
+<td>64.7M ops/s</td>
+<td>24.0M ops/s</td>
+<td><strong>2.70x</strong></td>
+</tr>
+<tr>
+<td>1,000</td>
+<td>100% Reads</td>
+<td>12</td>
+<td>663.0M ops/s</td>
+<td>418.1M ops/s</td>
+<td><strong>1.59x</strong></td>
+</tr>
+<tr>
+<td>1,000</td>
+<td>75% Reads</td>
+<td>24</td>
+<td>202.8M ops/s</td>
+<td>136.2M ops/s</td>
+<td><strong>1.49x</strong></td>
+</tr>
+<tr>
+<td>100,000</td>
+<td>100% Reads</td>
+<td>1</td>
+<td>23.5M ops/s</td>
+<td>10.6M ops/s</td>
+<td><strong>2.23x</strong></td>
+</tr>
+<tr>
+<td>100,000</td>
+<td>100% Reads</td>
+<td>12</td>
+<td>272.9M ops/s</td>
+<td>134.5M ops/s</td>
+<td><strong>2.03x</strong></td>
+</tr>
+<tr>
+<td>100,000</td>
+<td>75% Reads</td>
+<td>24</td>
+<td>224.9M ops/s</td>
+<td>128.3M ops/s</td>
+<td><strong>1.75x</strong></td>
+</tr>
+</tbody></table>
+<p>Two interesting effects show up at the extremes:</p>
+<ul>
+<li><strong>At 16 entries under writes:</strong> Most concurrent updates in <code>HashTrieMap</code> collide on the root <code>indirect</code> node's mutex, whereas <code>xsync.Map</code> spreads those 16 keys across 32 independent bucket mutexes (<strong>2.0x–3.35x</strong> faster).</li>
+<li><strong>At 100,000 entries on reads:</strong> <code>xsync.Map</code>'s read speedup widens to <strong>2.0x–2.2x</strong> as <code>HashTrieMap</code> chases ~5 pointer-linked trie levels across L3 cache.</li>
+</ul>
+<h3 id="why-xsyncmap-still-pulls-ahead"><a href="#why-xsyncmap-still-pulls-ahead" aria-label="Copy link to this section" title="Copy link to this section"></a>Why <code>xsync.Map</code> Still Pulls Ahead</h3>
+<p>Three things explain most of the gap:</p>
+<pre><code data-language="text">xsync.Map[K, V] (1 flat lookup -&gt; 1 cache-line bucket):
+  table.buckets[hash &amp; mask] ──▶ [ 64B bucket: lock | SWAR meta | 5x *entry[K,V] ]
+
+sync.Map (HashTrieMap[any, any], multi-hop pointer chase):
+  root ──▶ indirect(16) ──▶ indirect(16) ──▶ indirect(16) ──▶ entry[any,any] ──▶ boxed K/V
+</code></pre>
+<ol>
+<li><strong>Flat cache-line buckets vs. trie pointer chasing.</strong> <code>xsync.Map</code> indexes straight into a contiguous slice of 64-byte buckets and scans up to 5 entries in a single cache line using SWAR metadata tags. A 16-way hash-trie chases 3–4 heap-allocated node pointers for 1,000 keys and ~5 levels for 100,000 keys.</li>
+<li><strong>Generics vs.</strong> <code>any</code><strong>.</strong> <code>xsync.Map[K, V]</code> stores typed keys and values directly in a compact entry struct (16 bytes for <code>[int, int]</code>, 24 bytes for <code>[string, int]</code>). <code>sync.Map</code> still uses <code>any</code> for backwards compatibility, paying interface boxing allocations on writes and type assertions on reads.</li>
+<li><strong>Write scaling under churn.</strong> At 75% reads on 1,000 keys, <code>sync.Map</code> plateaus around 8 CPUs (~103M ops/s on strings, ~113M ops/s on ints) as concurrent deletes and inserts contend on parent trie nodes while pruning and expanding them. <code>xsync.Map</code> keeps scaling to 24 CPUs.</li>
+</ol>
+<h2 id="memory-footprint-a-surprising-crossover"><a href="#memory-footprint-a-surprising-crossover" aria-label="Copy link to this section" title="Copy link to this section"></a>Memory Footprint: A Surprising Crossover</h2>
+<p>It is well known that <code>sync.Map</code> has a tiny empty footprint while <code>xsync.Map</code> allocates a minimum table upfront. What surprised me when measuring <strong>live retained heap bytes after GC</strong> (<code>BenchmarkMapMemoryFootprint</code>, natural growth, excluding caller-owned key slices) is how decisively that flips once a map actually holds data:</p>
+<p><img src="https://cdn.hashnode.com/uploads/covers/61c72cae1de80a7fb227e235/162eff88-adda-4f84-8640-26691a1b1250.png" alt=""></p><table>
+<thead>
+<tr>
+<th>Key Type</th>
+<th>Entries</th>
+<th><code>xsync.Map</code></th>
+<th><code>sync.Map</code></th>
+<th>Smaller By</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>string</code></td>
+<td>0 (empty)</td>
+<td>3.0 KB</td>
+<td><strong>48 B</strong></td>
+<td><code>sync.Map</code> (~62x)</td>
+</tr>
+<tr>
+<td><code>string</code></td>
+<td>16</td>
+<td>3.3 KB</td>
+<td><strong>1.9 KB</strong></td>
+<td><code>sync.Map</code> (1.71x)</td>
+</tr>
+<tr>
+<td><code>string</code></td>
+<td>1,000</td>
+<td><strong>56.6 KB</strong></td>
+<td>124.6 KB</td>
+<td><code>xsync.Map</code> (<strong>2.20x</strong>)</td>
+</tr>
+<tr>
+<td><code>string</code></td>
+<td>100,000</td>
+<td><strong>4.47 MiB</strong> (~47 B/entry)</td>
+<td>12.78 MiB (~134 B/entry)</td>
+<td><code>xsync.Map</code> (<strong>2.86x</strong>)</td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td>0 (empty)</td>
+<td>3.0 KB</td>
+<td><strong>48 B</strong></td>
+<td><code>sync.Map</code> (~62x)</td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td>16</td>
+<td>3.2 KB</td>
+<td><strong>1.7 KB</strong></td>
+<td><code>sync.Map</code> (1.89x)</td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td>1,000</td>
+<td><strong>48.8 KB</strong></td>
+<td>114.8 KB</td>
+<td><code>xsync.Map</code> (<strong>2.35x</strong>)</td>
+</tr>
+<tr>
+<td><code>int</code></td>
+<td>100,000</td>
+<td><strong>3.71 MiB</strong> (~39 B/entry)</td>
+<td>12.01 MiB (~126 B/entry)</td>
+<td><code>xsync.Map</code> (<strong>3.24x</strong>)</td>
+</tr>
+</tbody></table>
+<p>For empty or tiny maps (0–16 entries), <code>sync.Map</code> wins hands down. Once you store 1,000+ entries, <code>HashTrieMap</code>'s 152-byte <code>indirect</code> nodes, 48-byte <code>entry[any, any]</code> structs, and boxed interface values add up to <strong>2.2x–3.2x more live heap</strong> than <code>xsync.Map</code>'s flat buckets - along with more pointers for Go's GC to scan.</p>
+<h2 id="concurrent-range-where-syncmap-wins-unless-you-use-rangerelaxed"><a href="#concurrent-range-where-syncmap-wins-unless-you-use-rangerelaxed" aria-label="Copy link to this section" title="Copy link to this section"></a>Concurrent <code>Range</code>: Where <code>sync.Map</code> Wins (Unless You Use <code>RangeRelaxed</code>)</h2>
+<p>One workload where <code>sync.Map</code> beats standard <code>xsync.Map</code> is parallel full-map iteration (<code>Range</code>, 1,000 string entries):</p>
+<p><img src="https://cdn.hashnode.com/uploads/covers/61c72cae1de80a7fb227e235/a780dc6a-4dc8-4568-aec2-99aaeba743b4.png" alt=""></p><table>
+<thead>
+<tr>
+<th>CPUs</th>
+<th><code>xsync.Map.RangeRelaxed</code></th>
+<th><code>sync.Map.Range</code></th>
+<th><code>xsync.Map.Range</code></th>
+</tr>
+</thead>
+<tbody><tr>
+<td>1</td>
+<td><strong>1.63 µs</strong></td>
+<td>4.16 µs</td>
+<td>3.78 µs</td>
+</tr>
+<tr>
+<td>4</td>
+<td><strong>0.42 µs</strong></td>
+<td>1.04 µs</td>
+<td>1.38 µs</td>
+</tr>
+<tr>
+<td>12</td>
+<td><strong>0.16 µs</strong></td>
+<td>0.39 µs</td>
+<td>2.18 µs</td>
+</tr>
+<tr>
+<td>24</td>
+<td><strong>0.15 µs</strong></td>
+<td>0.33 µs</td>
+<td>1.75 µs</td>
+</tr>
+</tbody></table>
+<p>Because <code>xsync.Map.Range</code> acquires per-bucket locks to guarantee at-most-once snapshots across concurrent mutations, parallel <code>Range</code> callers contend on those locks at 4–24 CPUs - making <code>sync.Map.Range</code> up to <strong>5.6x faster</strong> at 12 CPUs. If your workload can tolerate revisiting a key that is concurrently deleted and re-inserted during a scan, lock-free <code>xsync.Map.RangeRelaxed</code> (or <code>AllRelaxed</code>) is <strong>2.2x–2.6x faster than</strong> <code>sync.Map.Range</code> at every core count.</p>
+<h2 id="it-is-not-just-about-benchmarks"><a href="#it-is-not-just-about-benchmarks" aria-label="Copy link to this section" title="Copy link to this section"></a>It Is Not Just About Benchmarks</h2>
+<p>Even if the two maps ran at the exact same speed, their APIs and trade-offs are quite different.</p>
+<p>Where <code>xsync.Map</code> shines:</p>
+<ul>
+<li><p><strong>Compile-time generics:</strong> No <code>v.(MyType)</code> boilerplate or runtime type-assertion panics.</p>
+</li>
+<li><p><strong>Atomic</strong> <code>Compute</code><strong>:</strong> Update, delete, or cancel an entry atomically under the bucket lock - even for non-comparable value types like slices or structs containing slices, where <code>sync.Map.CompareAndSwap</code> panics. Compare incrementing a counter in <code>xsync.Map</code>:</p>
+<pre><code data-language="go">m.Compute("hits", func(old int, loaded bool) (int, xsync.ComputeOp) {
+    return old + 1, xsync.UpdateOp
+})
+</code></pre>
+<p>against the equivalent CAS retry loop in <code>sync.Map</code>:</p>
+<pre><code data-language="go">for {
+    raw, loaded := m.Load("hits")
+    if !loaded {
+        if _, existed := m.LoadOrStore("hits", 1); !existed {
+            break
+        }
+        continue
+    }
+    old := raw.(int)
+    if m.CompareAndSwap("hits", old, old+1) {
+        break
+    }
+}
+</code></pre>
+</li>
+<li><p><strong>Handy primitives</strong> <code>sync.Map</code> <strong>does not have:</strong> <code>LoadOrCompute</code> (compute a missing value once under contention), <code>DeleteMatching</code> (atomic bulk eviction for caches), <code>Size()</code> (fast striped estimate without scanning the map), Go 1.23+ <code>All()</code>/<code>AllRelaxed()</code> iterators, <code>ToPlainMap</code>, <code>Stats()</code>, <code>WithPresize</code>, and <code>WithGrowOnly</code>.</p>
+</li>
+</ul>
+<p>Where <code>sync.Map</code> shines (and why Go chose <code>HashTrieMap</code> over a resizing hash table like CLHT):</p>
+<p>Go's <code>HashTrieMap</code> was designed first for the <code>unique</code> package, which needed prompt shrinking as weak-pointer entries get GC'd, a usable zero value, and lock-free at-most-once iteration - all constraints where a hash-trie fits better than a resizing bucket array:</p>
+<ul>
+<li><strong>Zero dependencies:</strong> It is right there in the standard library.</li>
+<li><strong>Usable zero value and tiny empty/small footprint:</strong> <code>var m sync.Map</code> works without a constructor and takes just <strong>48 bytes</strong> until the first write. By contrast, <code>xsync.NewMap</code> allocates <strong>~3.0 KB</strong> upfront (32 cache-line buckets + 8 striped counters) and panics if you use a zero value. If you embed thousands of mostly-empty maps inside structs, <code>sync.Map</code> is much leaner.</li>
+<li><strong>No global rehashing and prompt shrinking:</strong> Trie nodes expand and shrink incrementally. <code>xsync.Map</code> grows via cooperative table rehashing and only shrinks automatically when occupancy drops below 1/128 (or on <code>Clear</code>).</li>
+<li><strong>No callback deadlock footgun and lock-free strict</strong> <code>Range</code><strong>:</strong> <code>xsync.Map</code>'s <code>Compute</code>, <code>LoadOrCompute</code>, and <code>DeleteMatching</code> callbacks run with a bucket lock held, so they must stay short and never call back into the same map. <code>sync.Map</code> has no locking callbacks, and its <code>Range</code> is lock-free while still visiting each key at most once.</li>
+</ul>
+<h2 id="bottom-line"><a href="#bottom-line" aria-label="Copy link to this section" title="Copy link to this section"></a>Bottom Line</h2>
+<ul>
+<li><strong>Use</strong> <code>sync.RWMutex</code> <strong>+ built-in</strong> <code>map</code> when access is mostly single-goroutine, or you need multi-key transactions and zero steady-state overwrite allocations.</li>
+<li><strong>Use Go 1.24+'s</strong> <code>sync.Map</code> when you want zero external dependencies, need a usable zero value, hold thousands of tiny/mostly-empty maps, or rely heavily on concurrent strict <code>Range</code> scans.</li>
+<li><strong>Use</strong> <a href="https://github.com/puzpuzpuz/xsync" target="_blank" rel="noopener ugc"><code>xsync.Map</code></a> (<code>go get github.com/puzpuzpuz/xsync/v4</code>) when concurrent map throughput, latency, or heap footprint on populated maps is on a hot path, when you want generic type safety without wrapper boilerplate, or when you need atomic operations like <code>Compute</code>, <code>LoadOrCompute</code>, <code>DeleteMatching</code>, or <code>Size()</code>.</li>
+</ul>
+<p>You can find the full benchmark tables, reproduction commands, and feature-by-feature breakdown <a href="https://github.com/puzpuzpuz/xsync/blob/main/SYNC_MAP_COMPARISON.md" target="_blank" rel="noopener ugc">here</a>.</p>
+</div></div>

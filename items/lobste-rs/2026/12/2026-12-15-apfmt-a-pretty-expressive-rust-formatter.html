@@ -1,0 +1,644 @@
+<div id="readability-page-1" class="page"><div>
+    <p>December 11, 2026</p>
+    <p><em>Edit (2026-12-14): Small updates</em></p>
+<p>A few months ago, I realized that I did not really know how code formatters work. So I started reading papers. I expected to find one classic paper from the 80s, with a standard approach that everybody uses with small tweaks. To my surprise, the best ideas turned out to be much younger.</p>
+<p>One of them was <em>A Pretty But Not Greedy Printer</em> (2017) <a rel="external" href="https://doi.org/10.1145/3110250">[paper]</a>. Classic pretty printers, like Wadler's <em>prettier printer</em> and its many descendants, decide greedily from left to right: a group stays on one line if it fits there, and the choice is never revisited, even when it makes the rest of the code worse. This paper instead looks at all possible layouts at once and keeps only the useful ones (a Pareto frontier). I loved the idea and fell straight into the rabbit hole. Just for fun, I wrote a prototype of a Rust formatter based on it. Along the way, I noticed that translating the Rust syntax tree into its operators was a bit clumsy. Then I discovered <em>A Pretty Expressive Printer</em> (2023) <a rel="external" href="https://arxiv.org/abs/2310.01530">[paper]</a>, which fit the job much better.</p>
+<p>The result is <a rel="external" href="https://github.com/spirali/apfmt"><strong>apfmt</strong></a>, a Rust formatter written from scratch and built on these ideas. I wrote it for fun and to learn, but it works much better than I expected:</p>
+<ul>
+<li>It compares whole layouts instead of deciding by local rules, so it can find better layouts.</li>
+<li>It keeps comments that <code>rustfmt</code> silently drops.</li>
+<li>It gives up less often than <code>rustfmt</code>, and when it does, it tells you.</li>
+<li>On my laptop (16 cores) <code>cargo apfmt</code> is 2-4× faster than <code>cargo fmt</code>, because it uses all threads. On one thread, the formatting itself is 1.3-3× slower.</li>
+</ul>
+<p><code>apfmt</code> is still experimental. If you want to try it:</p>
+<pre><code data-language="shellscript">cargo install apfmt        # installs `apfmt` and `cargo-apfmt`
+cargo apfmt                # format the package in place</code></pre>
+<p>The first part of this post shows how <code>apfmt</code> compares to <code>rustfmt</code>. The rest explains how it works.</p>
+<h2 id="comparison-with-rustfmt">Comparison with <code>rustfmt</code></h2>
+<p><code>apfmt</code> is built on these principles:</p>
+<ul>
+<li><code>apfmt</code> follows the <a rel="external" href="https://doc.rust-lang.org/style-guide/">Rust Style Guide</a>, with a few exceptions.</li>
+<li><code>apfmt</code> is quite compatible with <code>rustfmt</code>, but 100% compatibility is not a goal. When the two differ:
+<ul>
+<li>If the <code>apfmt</code> output is better, the difference is intended.</li>
+<li>If both are equally good and matching <code>rustfmt</code> is cheap, it is a bug.</li>
+<li>If both are equally good and matching <code>rustfmt</code> is expensive, it stays as it is.</li>
+<li>If the <code>apfmt</code> output is worse, it is a bug.</li>
+</ul>
+</li>
+</ul>
+<p>The differences between <code>apfmt</code> and <code>rustfmt</code> are listed on <a rel="external" href="https://spirali.github.io/apfmt/">a separate page</a>, which also covers the unstable 2027 style edition of <code>rustfmt</code>. For all the examples in this post, <code>rustfmt</code> gives the same output in the 2024 and 2027 style editions.</p>
+<p><code>apfmt</code> also reads <code>rustfmt.toml</code> and follows its options where it can.</p>
+<h3 id="notable-output-differences">Notable output differences</h3>
+<h4 id="comparing-whole-layouts">Comparing whole layouts</h4>
+<p><code>rustfmt</code> decides many things by local rules, without seeing how the rest of the statement turns out. A good example is the right side of <code>=</code>: <code>rustfmt</code> moves it to the next line when, on the line of <code>=</code>, its first line would end with <code>(</code>, <code>{</code> or <code>[</code>, and on the next line it would not. Here, that decision means that the chain no longer fits on one line, so it is broken before every element (the statement is inside a method, indented by 8 columns; at other indentations, <code>rustfmt</code> may choose a different layout):</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">req.data = self.handle_data.request_callbacks.borrow_mut().insert(
+    RequestCallbackState::Write(WriteRequestCallbackState {
+        isolate: unsafe { scope.as_raw_isolate_ptr() },
+        req_wrap_obj: v8::Global::new(scope, req_wrap_obj),
+        stream_handle,
+    }),
+);</code></pre>
+    </figure>
+</div>
+<div>
+    <figure>
+        <figcaption>rustfmt</figcaption>
+        <pre><code data-language="rust">req.data =
+    self.handle_data
+        .request_callbacks
+        .borrow_mut()
+        .insert(RequestCallbackState::Write(WriteRequestCallbackState {
+            isolate: unsafe { scope.as_raw_isolate_ptr() },
+            req_wrap_obj: v8::Global::new(scope, req_wrap_obj),
+            stream_handle,
+        }));</code></pre>
+    </figure>
+</div>
+<p><code>apfmt</code> has no such rule. Both layouts are among the candidates, and <code>apfmt</code> compares them by what they really cost, not by a local guess. It simply picks the one with fewer lines (7 instead of 9). How it gets there is shown in <a href="https://spirali.github.io/blog/apfmt/#from-rust-to-doc">From Rust to Doc</a>.</p>
+
+<p>Comments are a much bigger pain than I ever imagined (more about that in <a href="https://spirali.github.io/blog/apfmt/#comments-in-the-doc">Comments in the Doc</a>). Two comments can follow each other, and the right formatting often depends on the text inside: what the comment is about and how it connects to the code around it.</p>
+<p>So I would understand if comments were sometimes formatted in a weird way. But in many places, <code>rustfmt</code> silently drops them, e.g. around <code>-&gt;</code>, inside parenthesized types, or inside <code>use</code> declarations. In the case of <code>use a::{/* empty */};</code>, it drops the whole declaration. As far as I know, <code>apfmt</code> keeps every comment, even though it costs a lot of complexity in the code that turns the syntax tree into a Doc.</p>
+<div>
+    <figure>
+        <figcaption>Input</figcaption>
+        <pre><code data-language="rust">fn around_arrow() /* a */ -&gt; /* b */ u32 {}
+type T = &amp;(
+    // c
+    dyn A
+);
+use a::d as /* r */ e;
+use a::{/* empty */};</code></pre>
+    </figure>
+</div>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">fn around_arrow() /* a */ -&gt; /* b */ u32 {}
+type T = &amp;(
+    // c
+    dyn A
+);
+use a::d as /* r */ e;
+use a::{/* empty */};</code></pre>
+    </figure>
+    <figure>
+        <figcaption>rustfmt</figcaption>
+        <pre><code data-language="rust">fn around_arrow() -&gt; u32 {}
+type T = &amp;(dyn A);
+use a::d as e;</code></pre>
+    </figure>
+</div>
+<p>When a multi-line block comment moves, <code>apfmt</code> keeps the columns of its lines relative to its start, so aligned text keeps its shape. <code>rustfmt</code> reindents every line to the indentation of the code:</p>
+<div>
+    <figure>
+        <figcaption>Input</figcaption>
+        <pre><code data-language="rust">fn f() {
+    let x = 10;   /* a
+                      a
+                       a */
+}</code></pre>
+    </figure>
+</div>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">fn f() {
+    let x = 10; /* a
+                    a
+                     a */
+}</code></pre>
+    </figure>
+    <figure>
+        <figcaption>rustfmt</figcaption>
+        <pre><code data-language="rust">fn f() {
+    let x = 10; /* a
+    a
+    a */
+}</code></pre>
+    </figure>
+</div>
+<p>One more improvement: both formatters align trailing comments, but <code>rustfmt</code> aligns them to the widest item, however far right that pushes the comments. <code>apfmt</code> leaves out a few items that are much wider than the rest (more than 40 columns by default, configurable with <code>trailing_comment_align_threshold</code>):</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">enum E {
+    A = 1,  // a
+    Bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb = 2, // b
+    Cc = 3, // c
+    D = 4,  // d
+}</code></pre>
+    </figure>
+</div>
+<div>
+    <figure>
+        <figcaption>rustfmt</figcaption>
+        <pre><code data-language="rust">enum E {
+    A = 1,                                                                 // a
+    Bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb = 2, // b
+    Cc = 3,                                                                // c
+    D = 4,                                                                 // d
+}</code></pre>
+    </figure>
+</div>
+<h4 id="do-not-give-up">Do not give up</h4>
+<p>When <code>rustfmt</code> cannot find a layout that it likes, it often gives up and copies the code as written, including its indentation and spacing, without saying a word. A typical trigger is a comment in an unusual place (look at the line with <code>compute</code>):</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">fn f() {
+    let x =
+        // c
+        compute(a, b);
+}</code></pre>
+    </figure>
+    <figure>
+        <figcaption>rustfmt</figcaption>
+        <pre><code data-language="rust">fn f() {
+    let x =
+      // c
+      compute(    a,b    );
+}</code></pre>
+    </figure>
+</div>
+<p>A line that cannot fit (e.g. a long string literal) is just one overflowing line for <code>apfmt</code>, and the code around it is formatted as usual. In <code>rustfmt</code>, one such line often leaves the whole expression unformatted:</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">let w = xs
+    .iter()
+    .map(|c| {
+        let s =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        s
+    })
+    .collect::&lt;Vec&lt;_&gt;&gt;();</code></pre>
+    </figure>
+</div>
+<div>
+    <figure>
+        <figcaption>rustfmt</figcaption>
+        <pre><code data-language="rust">let w = xs.iter().map(|c| {
+    let s = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    s
+}).collect::&lt;Vec&lt;_&gt;&gt;();</code></pre>
+    </figure>
+</div>
+<p><code>apfmt</code> gives up in fewer places than <code>rustfmt</code>: only on syntax it does not support yet (mostly nightly features, <code>try</code> blocks, an attribute on an expression, a comment after a leading <code>|</code> in a pattern). It copies such code with only the indentation adjusted, and it says so: each such place is reported as a warning, and <code>--unsupported error</code> turns it into an error. Like <code>rustfmt</code>, it leaves macro calls whose arguments are not ordinary expressions (except <code>cfg_select!</code>), <code>macro_rules!</code> matchers, and code under <code>#[rustfmt::skip]</code> as written, without a warning.</p>
+<p>Many more differences, some of them just matters of taste, are listed on <a rel="external" href="https://spirali.github.io/apfmt/">the separate page</a>.</p>
+<h2 id="how-it-works-splitting-formatting-from-choosing-the-layout">How it works: splitting formatting from choosing the layout</h2>
+<p>We start with a simplified version, close to the one described in <em>A Pretty Expressive Printer</em>. The extensions used in the real implementation of <code>apfmt</code> come later, in <a href="https://spirali.github.io/blog/apfmt/#beyond-the-paper">Beyond the paper</a>.</p>
+<p>As described in both papers, the work of <code>apfmt</code> is split into two independent parts:</p>
+<ol>
+<li><strong>Formatting</strong> knows Rust. It says <em>which layouts are possible</em>, but it does not choose between them (except where a layout can be quickly rejected by a local decision).</li>
+<li><strong>Resolver</strong> knows nothing about Rust. It only chooses the best layout.</li>
+</ol>
+<p>The catch is that we cannot do this split naively. Let us see why on a simple function call, <code>my_f(1, 2, 3)</code>. It has two possible layouts:</p>
+<div>
+    <figure>
+        <figcaption>Single line</figcaption>
+        <pre><code data-language="rust">my_f(1, 2, 3)</code></pre>
+    </figure>
+    <figure>
+        <figcaption>Separate lines</figcaption>
+        <pre><code data-language="rust">my_f(
+    1,
+    2,
+    3,
+)</code></pre>
+    </figure>
+</div>
+<p>When function calls are nested, the number of combinations grows exponentially. And it is even messier than that: nesting itself brings new ways to format the code. For example, the inner call can go on its own line, or it can <em>hug</em> the outer one:</p>
+<div>
+    <figure>
+        <figcaption>on its own line</figcaption>
+        <pre><code data-language="rust">my_function(
+    g(1, 2, 3),
+)</code></pre>
+    </figure>
+    <figure>
+        <figcaption>hugged</figcaption>
+        <pre><code data-language="rust">my_function(g(
+    1, 2, 3,
+))</code></pre>
+    </figure>
+</div>
+<p>Everything gets much more complicated with the rules for closures, for placing comments, for breaking macro calls like <code>vec![...]</code>, and many others. And we are still talking only about function calls!</p>
+<h3 id="the-intermediate-language-doc">The intermediate language: Doc</h3>
+<p>So the formatting part cannot hand the resolver a list of all layouts: there are far too many of them. It needs a compact way to describe them, and for this, it uses a small language called <em>Doc</em>. For example, both layouts of <code>my_f(1, 2, 3)</code> can be written as:</p>
+<pre><code data-language="plain">(concat "my_f("
+        (alt "1, 2, 3"
+             (concat (nest (concat \n "1," \n "2," \n "3,")) \n))
+        ")")</code></pre>
+<p>A program in Doc describes a set of strings: the possible layouts of the code. It is basically a context-free grammar without recursion, so it describes only a finite set of layouts. The basic operations are:</p>
+<ul>
+<li><strong>Text</strong> and <strong>new line</strong>: <code>"abc"</code>, <code>\n</code></li>
+<li><strong>Concat</strong>: joins things one after another. <code>(concat "ab" "cd")</code> gives <code>"abcd"</code>.</li>
+<li><strong>Alt</strong>: a choice. <code>(alt "ab" "cd")</code> gives two layouts: <code>"ab"</code> and <code>"cd"</code>.</li>
+<li><strong>Nest</strong>: indents the new lines inside it by 4 spaces. <code>(nest (concat "ab" \n "cd"))</code> gives <code>"ab\n....cd"</code> (<code>.</code> stands for a space here).</li>
+</ul>
+<p>A slightly more complex example has five layouts:</p>
+<pre><code data-language="plain">(alt (concat (alt "x" "y") (alt "1" "2")) "z")  =&gt;  x1, x2, y1, y2, z</code></pre>
+<p>Let us show the power of this on paragraph wrapping. It is directly related to Rust formatting: for example, the names inside <code>use a::{...}</code> are wrapped this way, with a few extra rules.</p>
+<p>Between every two words, there is a choice: a space or a new line. We write it as <code>X = (alt " " \n)</code>.</p>
+<pre><code data-language="plain">(concat "aaa" X "bbb" X "ccc" X "ddd" X ...)</code></pre>
+<p>With <em>n</em> words, there are 2^(n-1) layouts, but the Doc stays small: it grows only linearly with the number of words. This also gives us a chance to build a resolver that finds the best layout without checking the layouts one by one.</p>
+<p>The Doc is not a tree but a DAG (a directed graph without cycles): the same sub-document can be used by many alternatives, and it is stored only once. This is how a small structure describes exponentially many layouts. Here is the Doc of a shorter call, <code>f(1, 2)</code>, again with two layouts: on a single line, or every argument on its own line. Both alternatives share the arguments:</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/doc.png" width="30%">
+</p>
+<h3 id="the-resolver">The resolver</h3>
+<p>The resolver computes the layouts of each node from the layouts of its children. It does not compute all of them, only the <em>useful</em> ones. To compare layouts, it reduces each one to three numbers:</p>
+<ul>
+<li><strong>Badness</strong>: the overflow, i.e. how much the layout goes over the page width.</li>
+<li><strong>Height</strong>: the number of lines.</li>
+<li><strong>Last line length</strong>: the number of characters on the last line.</li>
+</ul>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/layout.png" width="40%">
+</p>
+<p>Now we can compare layouts in two dimensions:</p>
+<ul>
+<li><strong>Cost</strong>: the pair (badness, height), compared lexicographically, so any overflow is worse than any number of lines.</li>
+<li><strong>Last line length</strong>: shorter is better, because more code can follow on the same line.</li>
+</ul>
+<p>If layout A is not worse than layout B in either dimension, B can be thrown away: whatever follows, A is at least as good. The layouts that are left form a <em>Pareto frontier</em>: in it, a better cost always comes with a longer last line.</p>
+<p>The size of the frontier is roughly bounded by the page width: the last line can end only at so many columns, and for each of them at most one layout can stay, the cheapest one. In practice, the frontier is much smaller and stays below 10. The only exception is <a rel="external" href="https://github.com/rust-lang/rust/blob/master/tests/ui/expr/weird-exprs.rs"><code>weird-exprs.rs</code></a>, a test file of deliberately strange expressions from the Rust compiler, where it reaches 20.</p>
+<p>Here are the frontier sizes on a corpus of 41 crates, most of them well known:</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/frontier-sizes.png" width="100%">
+</p>
+<p>(Some frontiers are empty. This is because <code>apfmt</code> adds operators that can rule out every layout of a node.)</p>
+<h3 id="the-resolver-in-action">The resolver in action</h3>
+<p>Let us return to the paragraph wrapping example and set the page width to 8. In the tables, <code>_</code> stands for a space and ⏎ for a new line.</p>
+<pre><code data-language="plain">(concat "aaa" X "bbb" X "ccc") where X = (alt " " \n)</code></pre>
+<p>At column 0, <code>"aaa"</code> has just one layout:</p>
+<table><thead><tr><th>Layout</th><th>Badness</th><th>Lines</th><th>Last line</th></tr></thead><tbody>
+<tr><td><code>aaa</code></td><td>0</td><td>1</td><td>3</td></tr>
+</tbody></table>
+<p>Then <code>X</code> at column 3 gives two layouts:</p>
+<table><thead><tr><th>Layout</th><th>Badness</th><th>Lines</th><th>Last line</th></tr></thead><tbody>
+<tr><td><code>_</code></td><td>0</td><td>1</td><td>4</td></tr>
+<tr><td>⏎</td><td>0</td><td>2</td><td>0</td></tr>
+</tbody></table>
+<p>Neither of them is better in both dimensions: the first one has cost (0, 1) and last line 4, the second one has cost (0, 2) and last line 0. So both stay on the Pareto frontier.</p>
+<p>If we concatenate these two layout sets, we get:</p>
+<table><thead><tr><th>Layout</th><th>Badness</th><th>Lines</th><th>Last line</th></tr></thead><tbody>
+<tr><td><code>aaa_</code></td><td>0</td><td>1</td><td>4</td></tr>
+<tr><td><code>aaa</code>⏎</td><td>0</td><td>2</td><td>0</td></tr>
+</tbody></table>
+<p>Then we add <code>"bbb"</code> and another <code>X</code>. This time, <code>X</code> is evaluated at two different columns, 7 and 3, one for each layout so far:</p>
+<table><thead><tr><th>Layout</th><th>Badness</th><th>Lines</th><th>Last line</th><th>Kept</th></tr></thead><tbody>
+<tr><td><code>aaa_bbb_</code></td><td>0</td><td>1</td><td>8</td><td>✅</td></tr>
+<tr><td><code>aaa_bbb</code>⏎</td><td>0</td><td>2</td><td>0</td><td>✅</td></tr>
+<tr><td><code>aaa</code>⏎<code>bbb_</code></td><td>0</td><td>2</td><td>4</td><td>❌</td></tr>
+<tr><td><code>aaa</code>⏎<code>bbb</code>⏎</td><td>0</td><td>3</td><td>0</td><td>❌</td></tr>
+</tbody></table>
+<p>We can safely remove the 3rd and 4th rows, because the second row dominates them: its cost (0, 2) and last line 0 are at least as good as anything they can offer.</p>
+<p>Finally, we add <code>"ccc"</code> to the two remaining layouts:</p>
+<table><thead><tr><th>Layout</th><th>Badness</th><th>Lines</th><th>Last line</th></tr></thead><tbody>
+<tr><td><code>aaa_bbb_ccc</code></td><td>3</td><td>1</td><td>11</td></tr>
+<tr><td><code>aaa_bbb</code>⏎<code>ccc</code></td><td>0</td><td>2</td><td>3</td></tr>
+</tbody></table>
+<p>The first layout now overflows the page. The second one is better in both dimensions: it has no overflow and a shorter last line. So the first one is thrown away, and the second one is the result.</p>
+<h3 id="caching-why-the-column-matters">Caching: why the column matters</h3>
+<p>Evaluating the same node again and again can easily cause an exponential explosion, so the resolver caches the result of each node. But the result of a node depends on where it starts. Let us look at the example again, this time at its last part, <code>T = (concat X "ccc")</code>. The part before it, <code>"aaa" X "bbb"</code>, has two layouts on the frontier: <code>aaa_bbb</code>, ending at column 7, and <code>aaa</code>⏎<code>bbb</code>, ending at column 3. So <code>T</code> is evaluated twice, at two different columns:</p>
+<table><thead><tr><th><code>T</code> at column 7</th><th>Badness</th><th>Lines</th><th>Last line</th><th>Kept</th></tr></thead><tbody>
+<tr><td><code>_ccc</code></td><td>3</td><td>1</td><td>11</td><td>❌</td></tr>
+<tr><td>⏎<code>ccc</code></td><td>0</td><td>2</td><td>3</td><td>✅</td></tr>
+</tbody></table>
+<table><thead><tr><th><code>T</code> at column 3</th><th>Badness</th><th>Lines</th><th>Last line</th><th>Kept</th></tr></thead><tbody>
+<tr><td><code>_ccc</code></td><td>0</td><td>1</td><td>7</td><td>✅</td></tr>
+<tr><td>⏎<code>ccc</code></td><td>0</td><td>2</td><td>3</td><td>✅</td></tr>
+</tbody></table>
+<p>The same node gives different sets of layouts: at column 7, the space pushes <code>ccc</code> over the page width, so only the line break survives, while at column 3 both layouts survive. So the cache key cannot be just the node. It must be the node together with the column (and the indentation, which decides where the text after a new line starts).</p>
+<p>This is also the main difference from <em>A Pretty But Not Greedy Printer</em>. There, a node is evaluated only once, without knowing its column, so the cache key is just the node. The price is that each layout must also remember the width of its widest line. This adds a third dimension to the frontier, and a 3D frontier can grow much larger. <em>A Pretty Expressive Printer</em> pays with more cache entries (one for each column where a node is reached), and in exchange it keeps the frontier two-dimensional and small.</p>
+<h2 id="beyond-the-paper">Beyond the paper</h2>
+<p>The idea of <em>A Pretty Expressive Printer</em> is small and clean, but a full-featured Rust formatter needs a few more ingredients.</p>
+<h3 id="pipeline-overview">Pipeline overview</h3>
+<p>The paper covers the core: building the Doc and resolving it (the yellow boxes). The whole pipeline of <code>apfmt</code> has a few more steps around it:</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/pipeline.png" width="100%">
+</p>
+<ol>
+<li><strong>Parse</strong>: the source code is parsed into a syntax tree.</li>
+<li><strong>Normalize</strong>: changes that are more than layout, like sorting <code>use</code> and <code>mod</code> declarations. The result is again source code.</li>
+<li><strong>Reparse</strong>: if the normalization changed anything, the new source code is parsed again. Otherwise this step is skipped.</li>
+<li><strong>Build the Doc</strong>: the syntax tree is translated into a Doc with all the possible layouts. This is the only step that knows the Rust formatting rules.</li>
+<li><strong>Resolve</strong>: the resolver picks the best layout from the Doc.</li>
+<li><strong>Align comments</strong>: trailing comments of consecutive lines are aligned into one column. This never changes a line break, so it can run after the layout is chosen.</li>
+<li><strong>Output</strong>: the chosen layout is written as text.</li>
+</ol>
+<p>Steps 4-7 run separately for each top-level item (a function, an <code>impl</code> block, ...), so only the Doc of one item is in memory at a time.</p>
+<p>First, we need a syntax tree. I chose the parser of rust-analyzer: unlike the rustc parser, it keeps all comments in the tree. (Even so, comments were a big pain in the implementation, as we will see below.)</p>
+<p>Next comes normalization. Simple normalizations, like adding or removing trailing commas, fit nicely into the "pretty expressive" machinery, so they are done there. More complex ones, like sorting <code>use</code> and <code>mod</code> declarations, need a separate step. Fortunately, they do not depend on any layout decision, so they can run before the Doc is built. Their output is again full source code, which is parsed again.</p>
+<p>I have also added more Doc nodes (see below) and a richer cost. In the end, the cost has three parts:</p>
+<ol>
+<li><strong>Badness</strong>: for each line that goes over the page width, its overflow in columns plus a constant 20 (the <code>overflow_line_penalty</code> option).</li>
+<li><strong>Line cost</strong>: a cost whose currency is lines. Each line adds 1, and some operators add more, to express a preference that is worth some lines. An example is a penalty for splitting something the Style Guide wants on one line, like a generics clause. (The <a rel="external" href="https://doc.rust-lang.org/style-guide/">Rust Style Guide</a> is the official description of the default Rust style; <code>rustfmt</code> follows it, and so does <code>apfmt</code>.)</li>
+<li><strong>Weak preference</strong>: decides between layouts that are equal in everything else. It is used for fine-tuning.</li>
+</ol>
+<p>In the original paper, the authors add the square of the overflow to the badness. This did not work well for me: squaring makes a large overflow very expensive, so the formatter is willing to accept new small overflows just to slightly reduce a big one, which is usually unavoidable anyway.</p>
+<p>Here is a real case from <a rel="external" href="https://github.com/pola-rs/polars">polars</a> (<code>decimal.rs</code>, inside <code>fn add</code>, so the statement starts at column 8). Two of the <code>polars_err!(...)</code> calls have a long message. They are copied unchanged and are too long at any indentation. We compare two layouts:</p>
+<ul>
+<li><strong>A</strong>: the right side stays on the line of <code>=</code>, and the closure is hugged. The closure body is indented 4 columns less, so the two long lines overflow a bit less. But the first line now ends at column 101, so it overflows too.</li>
+<li><strong>B</strong>: the right side moves to the next line. Every line that can fit within 100 columns does, and only the two unavoidable lines are 4 columns deeper.</li>
+</ul>
+<div>
+    <figure>
+        <figcaption>A: hugged closure</figcaption>
+        <pre><code data-language="rust">        let phys = broadcast_try_binary_elementwise(self.physical(), rhs.physical(), |opt_l, opt_r| {
+            let (Some(l), Some(r)) = (opt_l, opt_r) else {
+                return PolarsResult::Ok(None);
+            };
+            let ls = dec128_rescale(l, left_s, prec, scale).ok_or_else(|| {
+                polars_err!(ComputeError: "overflow in Decimal cast for {l} from scale {left_s} to {scale}")
+            })?;
+            let rs = dec128_rescale(r, right_s, prec, scale).ok_or_else(|| {
+                polars_err!(ComputeError: "overflow in Decimal cast for {r} from scale {right_s} to {scale}")
+            })?;
+            let ret = dec128_add(ls, rs, prec).ok_or_else(|| {
+                polars_err!(ComputeError: "overflow in decimal addition for {ls} + {rs}")
+            })?;
+            Ok(Some(ret))
+        });</code></pre>
+    </figure>
+</div>
+<div>
+    <figure>
+        <figcaption>B: right side on the next line (apfmt)</figcaption>
+        <pre><code data-language="rust">        let phys =
+            broadcast_try_binary_elementwise(self.physical(), rhs.physical(), |opt_l, opt_r| {
+                let (Some(l), Some(r)) = (opt_l, opt_r) else {
+                    return PolarsResult::Ok(None);
+                };
+                let ls = dec128_rescale(l, left_s, prec, scale).ok_or_else(|| {
+                    polars_err!(ComputeError: "overflow in Decimal cast for {l} from scale {left_s} to {scale}")
+                })?;
+                let rs = dec128_rescale(r, right_s, prec, scale).ok_or_else(|| {
+                    polars_err!(ComputeError: "overflow in Decimal cast for {r} from scale {right_s} to {scale}")
+                })?;
+                let ret = dec128_add(ls, rs, prec).ok_or_else(|| {
+                    polars_err!(ComputeError: "overflow in decimal addition for {ls} + {rs}")
+                })?;
+                Ok(Some(ret))
+            });</code></pre>
+    </figure>
+</div>
+<table><thead><tr><th>Layout</th><th>Overflowing lines end at</th><th>Squared overflow</th><th>Overflow + 20 per line</th></tr></thead><tbody>
+<tr><td>A: hugged closure</td><td>101, 108, 109</td><td>1² + 8² + 9² = <strong>146</strong></td><td>3·20 + 18 = 78</td></tr>
+<tr><td>B: right side on the next line</td><td>112, 113</td><td>12² + 13² = 313</td><td>2·20 + 25 = <strong>65</strong></td></tr>
+</tbody></table>
+<p>With squares, A wins: pushing a line that is already 8 columns over by 4 more columns costs 12² − 8² = 80, far more than the 1 column of a line that would otherwise fit. The deeper the unavoidable line, the stronger this effect. With a linear overflow and a constant for each overflowing line, moving a line by 4 columns costs 4, whatever its length, and one more overflowing line costs 20. So B wins.</p>
+<p>The original paper also adds custom penalties to the badness. I keep the badness for the overflow only, and the custom penalties go into two separate parts next to it: the line cost and the weak preference. The line cost also counts the lines (each line adds 1), so there is no separate height. This has a few advantages:</p>
+<ul>
+<li>Overflow is always bad: no custom preference can outweigh it.</li>
+<li>A strong custom preference has an explicit currency: lines. It trades lines for a preferred layout, e.g. "avoid this layout unless it saves more than two lines".</li>
+<li>A weak preference allows small fine-tuning without the risk of interfering with the main preferences, and it spares me some tuning of magic constants.</li>
+</ul>
+<p>We still keep a 2D frontier: the three numbers together form one dimension, the cost, which is just a longer tuple, ordered lexicographically.</p>
+<h3 id="from-rust-to-doc">From Rust to Doc</h3>
+<p>So far, the Doc has come from nowhere. Let us look at how the formatting part builds it for a real statement:</p>
+<pre><code data-language="rust">req.data = self.handle_data.request_callbacks.borrow_mut().insert(
+    RequestCallbackState::Write(WriteRequestCallbackState {
+        isolate: unsafe { scope.as_raw_isolate_ptr() },
+        req_wrap_obj: v8::Global::new(scope, req_wrap_obj),
+        stream_handle,
+    }),
+);</code></pre>
+<p>The formatter uses two rules here. First, the right side of <code>=</code> either stays on the line of <code>=</code>, or it moves to the next line, block-indented. The next line is used only when it saves lines, so it gets a penalty measured in lines: it must save at least two lines, or one line when the chain hugs its last call (as in <code>rustfmt</code>). Second, the method chain has two layouts of its own:</p>
+<ul>
+<li>
+<p><strong>HUG</strong>: the chain stays on one line and only the arguments of the last call are broken:</p>
+<pre><code data-language="rust">self.handle_data.request_callbacks.borrow_mut().insert(
+    RequestCallbackState::Write(WriteRequestCallbackState {
+        isolate: unsafe { scope.as_raw_isolate_ptr() },
+        req_wrap_obj: v8::Global::new(scope, req_wrap_obj),
+        stream_handle,
+    }),
+)</code></pre></li>
+<li>
+<p><strong>VERT</strong>: one element per line:</p>
+<pre><code data-language="rust">self.handle_data
+    .request_callbacks
+    .borrow_mut()
+    .insert(RequestCallbackState::Write(WriteRequestCallbackState {
+        isolate: unsafe { scope.as_raw_isolate_ptr() },
+        req_wrap_obj: v8::Global::new(scope, req_wrap_obj),
+        stream_handle,
+    }))</code></pre></li>
+</ul>
+<p>The Doc of the right side then looks like this (simplified):</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/doc-rhs.png" width="60%">
+</p>
+<p><code>C</code> is a large constant, a cost higher than any realistic number of lines (in <code>apfmt</code>, it is worth 1000 lines). <code>KeepTogether</code> adds it only to those layouts of its node that span more lines. In the next-line branch, the new line is outside of <code>KeepTogether</code>, so FLAT on the next line does not pay it. <code>KeepTogether</code> is placed on selected nodes (patterns, chain elements, generics, both sides of <code>=</code>, ...), so <code>C</code> in effect counts the broken nodes: the resolver minimizes this number first and the lines second. A layout that breaks one node fewer wins, even if it takes more lines elsewhere. For example, a short match arm pattern is not broken just to give the body more room.</p>
+<p>The halves in the penalties prevent ties. With ½, saving exactly one line is enough for the next line to win; with 1½, it must save two.</p>
+<p>FLAT, HUG and VERT are each used in two places, but they are the same DAG nodes, built only once. HUG and VERT also share the node for the arguments of <code>insert</code>. The formatter does not decide anything: it only says that six layouts exist and what each one costs.</p>
+<p>Here, neither FLAT fits: on one line, the right side is far longer than 100 columns (the default page width), whether it starts on the line of <code>=</code> or on the next one. And the resolver compares the overflow before the lines. The other four layouts span more lines, so all of them pay the same <code>C</code>. In this statement, <code>C</code> decides nothing; only the lines and the penalties do:</p>
+<table><thead><tr><th>Layout</th><th>Lines</th><th>Penalty</th><th>Total</th></tr></thead><tbody>
+<tr><td>same line, FLAT</td><td>1</td><td>0</td><td>overflows</td></tr>
+<tr><td>next line, FLAT</td><td>2</td><td>0</td><td>overflows</td></tr>
+<tr><td>same line, HUG</td><td>7</td><td>C</td><td><strong>C + 7</strong></td></tr>
+<tr><td>same line, VERT</td><td>8</td><td>C</td><td>C + 8</td></tr>
+<tr><td>next line, HUG</td><td>8</td><td>C + ½</td><td>C + 8½</td></tr>
+<tr><td>next line, VERT (rustfmt)</td><td>9</td><td>C + 1½</td><td>C + 10½</td></tr>
+</tbody></table>
+<p>The last row is what <code>rustfmt</code> produces, as shown in <a href="https://spirali.github.io/blog/apfmt/#comparing-whole-layouts">the comparison</a>.</p>
+<p>A layout can be thrown away only when another layout is at least as good in both dimensions of the frontier: the cost and the column where the last line ends. Same line HUG has the lowest cost (C + 7) and the shortest last line (<code>);</code>). So it beats every other layout in both, and the others are thrown away as soon as they meet it in an <code>Alt</code>. The result has 7 lines instead of 9.</p>
+<p>If the cheapest layout ended further right, the others could not be thrown away yet, because text that follows on the same line might not fit after it. They would all stay until the statement is complete, and then the cheapest one would win.</p>
+<h3 id="new-operators">New operators</h3>
+<p>The Rust rules also need more Doc operators than the paper has. Here are three of them, each with the problem it solves:</p>
+<h4 id="flat">Flat</h4>
+<p>Some things must stay on a single line. For example, the <code>if</code> guard of a match arm must not be broken while it stays on the line of the pattern: if it does not fit there, it moves to a line of its own. The obvious implementation is a filter that drops all layouts that span more lines. But take <code>(flat (alt A B))</code>, evaluated near the right edge of a 100-column page:</p>
+<table><thead><tr><th></th><th>Layout</th><th>Badness</th><th>Lines</th><th>Last line</th></tr></thead><tbody>
+<tr><td>A</td><td><code>f(aaaa, bbbb)</code></td><td>4</td><td>1</td><td>104</td></tr>
+<tr><td>B</td><td><code>f(</code>⏎<code>    aaaa,</code>⏎<code>    bbbb,</code>⏎<code>)</code></td><td>0</td><td>4</td><td>1</td></tr>
+</tbody></table>
+<p>B has no overflow and ends further left, so it dominates A, and the frontier throws A away. Then the filter drops B, and nothing is left, although A was a valid single-line layout. That is why <code>Flat</code> is not a filter: it sets a flag in the evaluation context, and under this flag, a new line has no layout at all. B is never built, so it cannot push A out.</p>
+<h4 id="shortlastline">ShortLastLine</h4>
+<p>This operator answers one question: where do the elements of a chain go when the root of the chain is broken into more lines? In <code>foo(a, b).bar().baz()</code>, the root is <code>foo(a, b)</code>, and the elements are <code>.bar()</code> and <code>.baz()</code>.</p>
+<p><strong>A root that ends with a closing delimiter.</strong> Here, the last line of the root is just <code>)</code>, and the elements go at its indentation, as in <code>rustfmt</code>: <code>)</code> closes the call, and <code>.bar()</code> continues right below it:</p>
+<pre><code data-language="rust">let x = foo(
+    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+    bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
+)
+.bar()
+.baz();</code></pre>
+<p><strong>A root that ends with code.</strong> Here, the root <code>(a + b)</code> is broken inside the expression, and its last line is <code>    + bbb...)</code>, real code indented by 4 columns. The same layout would put the elements to the left of the code they belong to, and <code>.min(c)</code> would look like a new statement. So they have to be indented:</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">let y = (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    + bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+    .min(c)
+    .max(d);</code></pre>
+    </figure>
+    <figure>
+        <figcaption>without ShortLastLine</figcaption>
+        <pre><code data-language="rust">let y = (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    + bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)
+.min(c)
+.max(d);</code></pre>
+    </figure>
+</div>
+<p>The only difference is the last line of the root: <code>)</code> ends at column 1, while <code>    + bbb...)</code> ends far to the right. Unindented elements make sense only after a short last line.</p>
+<p>The formatter builds both layouts as an <code>Alt</code>: the elements indented, and the elements unindented with a weak preference, so that the unindented one wins when the two are otherwise equal. In the unindented layout, the root is wrapped in <strong>ShortLastLine</strong>, which keeps only the layouts whose last line ends at most at the next indentation level (the current indentation + 4 columns):</p>
+<ul>
+<li>The root ends with <code>)</code>: its last line ends at column 1, so the unindented layout exists, and it wins thanks to the preference.</li>
+<li>The root ends with <code>    + bbb...)</code>: its last line ends far beyond column 4, so the unindented layout does not exist, and only the indented one is left.</li>
+</ul>
+<p>The same operator lets a root no wider than one indentation level (<code>x</code>, <code>self</code>) keep its first element on its line:</p>
+<pre><code data-language="rust">x.baz()?
+    .qux()</code></pre>
+<p>instead of:</p>
+<pre><code data-language="rust">x
+    .baz()?
+    .qux()</code></pre>
+<p>Unlike <code>Flat</code>, <code>ShortLastLine</code> is a filter on finished layouts, and that is safe. The frontier throws away a layout B only because of a layout A whose last line ends at the same column or further left. So if B would pass the filter, A passes it too, and nothing is lost. This works because the end of the last line is one of the two dimensions of the frontier.</p>
+<h4 id="fallback">Fallback</h4>
+<p>The resolver minimizes overflow first and lines second, but the Style Guide sometimes wants a layout even when another one is better by these numbers. "Avoid splitting the left-hand side" of a match arm is such a rule. With a plain <code>Alt</code>, the resolver happily breaks a short pattern, just to move an unbreakable string 4 columns to the left and so reduce its overflow:</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">AllocationSyncReason::AllocationExternalChange(status) =&gt; {
+    match (&amp;mut allocation.status, status) {
+        (AllocationState::Queued { .. }, AllocationExternalStatus::Running) =&gt; {
+            log::debug!(
+                "Allocation {allocation_id} marked externally as running, even though a worker has not connected yet"
+            );
+            None
+        }
+        _ =&gt; None,
+    }
+}</code></pre>
+    </figure>
+    <figure>
+        <figcaption>with Alt instead of Fallback</figcaption>
+        <pre><code data-language="rust">AllocationSyncReason::AllocationExternalChange(
+    status,
+) =&gt; match (&amp;mut allocation.status, status) {
+    (AllocationState::Queued { .. }, AllocationExternalStatus::Running) =&gt; {
+        log::debug!(
+            "Allocation {allocation_id} marked externally as running, even though a worker has not connected yet"
+        );
+        None
+    }
+    _ =&gt; None,
+},</code></pre>
+    </figure>
+</div>
+<p><strong>Fallback(A, B)</strong> uses the layouts of A if at least one of them fits without overflow; only otherwise does it use the layouts of B. Here, A is the pattern on one line, and B is the broken pattern. <code>apfmt</code> uses it for the patterns of match arms and <code>let</code>, for the type in <code>let x: Type =</code>, and for the first operand of a broken <code>&amp;&amp;</code> chain:</p>
+<div>
+    <figure>
+        <figcaption>apfmt</figcaption>
+        <pre><code data-language="rust">if pane_geom_is_big_enough(&amp;geom_with_current_offset)
+    &amp;&amp; pane_geom_is_unoccupied_and_inside_viewport(
+        viewport,
+        &amp;geom_with_current_offset,
+        other_geoms,
+    )
+{
+    x();
+}</code></pre>
+    </figure>
+    <figure>
+        <figcaption>with Alt instead of Fallback</figcaption>
+        <pre><code data-language="rust">if pane_geom_is_big_enough(
+    &amp;geom_with_current_offset,
+) &amp;&amp; pane_geom_is_unoccupied_and_inside_viewport(
+    viewport,
+    &amp;geom_with_current_offset,
+    other_geoms,
+) {
+    x();
+}</code></pre>
+    </figure>
+</div>
+<h4 id="the-other-operators">The other operators</h4>
+<ul>
+<li><strong>MultiLine</strong>: keeps only layouts that span more lines.</li>
+<li><strong>RoomAfter(n)</strong>: keeps only layouts whose last line ends at least <code>n</code> columns before the page width, e.g. room for <code> {</code> after a match arm pattern.</li>
+<li><strong>FirstLineWithin(n)</strong>: keeps only layouts whose first line spans at most <code>n</code> columns. This is how width heuristics like <code>fn_call_width</code> are expressed. Like <code>Flat</code>, it is a constraint in the context, not a filter.</li>
+<li><strong>LineCost(c)</strong> and <strong>WeakPreference(p)</strong>: add a cost or a weak preference to every layout.</li>
+<li><strong>KeepTogether(c)</strong>: adds the cost <code>c</code> to the layouts that span more lines (once, not per line), as in <a href="https://spirali.github.io/blog/apfmt/#from-rust-to-doc">From Rust to Doc</a>.</li>
+<li><strong>IgnoreOverflow</strong>: ignores the overflow of its content, so code is not penalized for a long trailing comment after it.</li>
+<li><strong>AlignMark</strong>: an empty mark in front of a trailing comment, used to align comments after the layout is chosen (see <a href="https://spirali.github.io/blog/apfmt/#comments-in-the-doc">Comments in the Doc</a>).</li>
+</ul>
+<p>Because of <code>Flat</code> and <code>FirstLineWithin</code>, the cache key is not just the node and its column. It is the node and the whole context: the column, the indentation, the <code>flat</code> flag, and the column where the first line must end. Unlike the paper, <code>apfmt</code> caches only <code>Alt</code> nodes, because they are the ones that cause the exponential blowup. A linear chain of other nodes is sometimes evaluated more than once, but most nodes need no cache entry. <code>Fallback</code> also branches, but it is rare and usually close to an <code>Alt</code> that caches the result, so it is not cached either.</p>
+
+<p>Comments are a total headache, and handling them properly greatly increases the complexity of the formatter. They can be practically anywhere: between <code>fn</code> and the name, before a comma, after <code>(</code>, and so on. And in some places, it is not even clear what sane formatting should look like.</p>
+<p>Every fragment of the Doc built from the syntax tree remembers its <em>cursor</em>, the last source token it covers. The comments after the cursor are not placed yet. When the next fragment is joined, the comments between the two are placed according to where they are in the source:</p>
+<ul>
+<li>A comment after code on the same line stays at the end of that line (<code>a, // c</code>).</li>
+<li>A comment on its own line gets its own line, indented like the code that follows.</li>
+<li>A block comment followed by code on its line stays in front of that code (<code>/* c */ f()</code>).</li>
+<li>A comment in front of a separator goes after it when the separator ends the line (<code>a /* c */,</code> → <code>a, /* c */</code>); on a single line, it stays in place (<code>f(a /* c */, b)</code>).</li>
+<li>Blank lines around comments are kept (at most <code>blank_lines_upper_bound</code> of them).</li>
+</ul>
+<p>For example, when the call does not fit on one line, the comment in front of the comma moves after it:</p>
+<pre><code data-language="rust">// before
+f(
+    aaa /* c */,
+    bbb,
+);
+
+// after
+f(
+    aaa, /* c */
+    bbb,
+);</code></pre>
+<p>In the Doc, a comment is just a text node. What makes it special is the <em>edges</em> of fragments. Each fragment knows what it starts and ends with (a word, an opening delimiter, a comma, a comment, ...), and the space between two fragments is computed from these edges. A line comment ends with a mandatory line break, so whatever follows it goes on the next line.</p>
+<p>This general mechanism is the easy part. The hard part is all the formatting rules that must know about comments before they choose a layout. For example, a short chain root normally keeps its first element on its line (<code>x.foo()</code> / <code>    .bar()</code>), but not when a comment follows it. There are dozens of such checks, and each one is easy to forget.</p>
+<p>After the resolver, there is one extra step: aligning the trailing comments. For example:</p>
+<pre><code data-language="rust">const COLORS: [(&amp;str, u32); 4] = [
+    ("red", 0xff0000),             // primary
+    ("green", 0x00ff00),           // primary
+    ("cornflower_blue", 0x6495ed), // named
+    ("x", 0),                      // placeholder
+];</code></pre>
+<p>The column of the comments depends on the widest line of the run, which is known only after the layout of every line is chosen. Doing this in the resolver would be complicated, and it is not needed: the padding never changes a line break. So the resolver sees only an <code>AlignMark</code> (an empty node that marks the position) in front of each trailing comment, and an <code>IgnoreOverflow</code> around the comment, so that a long comment does not change the layout of the code in front of it. Each mark also carries a group, one per list, so that the comments of two different lists on consecutive lines are not aligned together.</p>
+<p>After the layout is chosen, a separate pass measures it and pads the marks. It aligns each run of consecutive lines with marks of the same group, and leaves out:</p>
+<ul>
+<li>Lines that already exceed <code>max_width</code>.</li>
+<li>A few widest lines (at most a quarter of the run) that are more than 40 (default; it is configurable) wider than the rest.</li>
+<li>Lines that the common column would push over <code>max_width</code>.</li>
+</ul>
+<h2 id="performance">Performance</h2>
+<h3 id="real-code">Real code</h3>
+<p>All results were measured on a 16-core machine (<code>apfmt 0.1.0</code>, <code>rustfmt 1.11.0</code>, best of three runs). With all threads, <code>cargo apfmt</code> is 2-4× faster than <code>cargo fmt</code>, because the work splits naturally by files.</p>
+<p>When each file is formatted by a separate process (<code>rustfmt</code> or <code>apfmt</code> reading stdin), one file after another, as an editor does when it formats on save, <code>apfmt</code> is faster too (1.0 = <code>rustfmt</code>, lower is better):</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/benchmark-files.png" width="100%">
+</p>
+<p>To be fair, this advantage comes largely from the cheaper startup of <code>apfmt</code>. On one thread, <code>apfmt</code> is 1.3-3× slower than <code>rustfmt</code> at the actual formatting. For completeness: <code>apfmt</code> spends about 30-40% of the time building the Doc and 20-30% in the resolver. A single <code>apfmt</code> process stays at 13-30 MB of peak memory, compared with about 40 MB for <code>rustfmt</code>.</p>
+<p>Here are the absolute times, per file and with <code>cargo</code>:</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/benchmark-times-files.png" width="100%">
+</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/benchmark-times-cargo.png" width="100%">
+</p>
+<h3 id="adversarial-code">Adversarial code</h3>
+<p>I also tried to write some adversarial cases, not to beat <code>rustfmt</code>, but to test whether the Pareto frontier really stays small. To my surprise, many of them turned out to be a much harder stress test for <code>rustfmt</code> than for <code>apfmt</code>.</p>
+<p>For example, take <code>x.all(|a| x.all(|a| x.all(|a| x)))</code>, nested to depth <em>n</em>. Each level offers several layouts that contain the inner closure:</p>
+<table><thead><tr><th>Depth</th><th>10</th><th>13</th><th>14</th><th>15</th><th>20</th><th>30</th><th>60</th><th>100</th></tr></thead><tbody>
+<tr><td>rustfmt</td><td>0.59 s</td><td>12.0 s</td><td>33.9 s</td><td>101 s</td><td>x</td><td>x</td><td>x</td><td>x</td></tr>
+<tr><td>apfmt</td><td>0.008 s</td><td>0.014 s</td><td>0.017 s</td><td>0.019 s</td><td>0.08 s</td><td>0.18 s</td><td>1.45 s</td><td>8.26 s</td></tr>
+</tbody></table>
+<p>(x = did not finish within 5 minutes)</p>
+<p>
+<img src="https://spirali.github.io/blog/apfmt/benchmark-adversary.png" width="100%">
+</p>
+<h2 id="status">Status</h2>
+<p><code>apfmt</code> is experimental. I test it on a corpus of well-known open-source crates, and it works well there. But it is a young project, so some things may still be broken.</p>
+<p>Some nightly syntax is not supported yet. Code of every edition is parsed by the rules of its edition, but it is always formatted in the same style, based on the 2024 style edition (the <code>style_edition</code> option of <code>rustfmt</code> is ignored). So for a crate of an older edition, the output may differ from <code>rustfmt</code>, which by default uses the style edition of the crate. For example, the order of imports differs: <code>use x::{foo, Foo10, Foo2};</code> in the 2021 style, <code>use x::{Foo2, Foo10, foo};</code> in the 2024 style. Some less common <code>rustfmt</code> options are also ignored.</p>
+<h2 id="conclusion">Conclusion</h2>
+<p>With a few small tweaks, the "pretty expressive" ideas work quite well for Rust, too.</p>
+<p>To be honest, I had hoped for cleaner rules for expressing the "taste" of formatting, together with simple machinery. In the end, the machinery is simple, but the rules that turn Rust into a Doc are much more complex than I expected. Still, I believe the approach is useful and makes the formatter simpler than it would be otherwise.</p>
+<p>My original ambition went a bit further: I tried to solve macro formatting with a simple DSL, in which a macro could come with instructions on how its calls should be formatted. My experiments left me with mixed feelings, so I decided to finish <code>apfmt</code> without this feature, as a "normal" formatter. Today, <code>apfmt</code> formats macro calls only when their arguments look like ordinary Rust expressions, as <code>rustfmt</code> does. The only exception is <code>cfg_select!</code>, a macro of the standard library with its own syntax.</p>
+
+</div></div>

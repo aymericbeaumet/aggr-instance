@@ -1,0 +1,337 @@
+<div id="readability-page-1" class="page"><div>
+  
+
+  
+  <h3>An unusual performance optimization</h3>
+  
+
+  <p><span>13 Dec 2026</span></p><p>It is sometimes necessary to return multiple values from a function. Some languages do not support this directly and require that developers “box” the multiple values by wrapping them in a single heap-allocated data structure. This post shows an alternative which avoids boxing under specific circumstances without needing first-class language support. While highly situational, it can result in nontrivial performance optimizations where it applies. This post uses TypeScript but I believe the technique will be applicable across multiple languages.</p>
+<h3 id="motivation">
+  
+  
+    Motivation <a href="#motivation">#</a>
+  
+  
+</h3>
+    
+
+<p>Let’s dig into an example of an interface which traditionally requires boxing. Consider an “unfold” function, which enables a functional approach to generating collections. This function is the conceptual opposite of <code>reduce</code>: whereas <code>reduce</code> will iteratively consume an array using a function which combines values with an accumulator, <code>unfold</code> will iteratively produce an array using a function which pulls values out of a seed. The function passed to <code>reduce</code> takes two values (the current item and the last accumulator), while the function passed to <code>unfold</code> returns two values (the current item and the next seed.)</p>
+
+<p>Here’s an implementation for <code>unfold</code>:</p>
+
+<figure><pre><code data-language="typescript">type UnfoldResult&lt;Seed, Result&gt; = {
+    seed: Seed;
+    result: Result;
+}
+
+function unfold&lt;Seed, Result&gt;(
+    seed: Seed,
+    fn: (seed: Seed) =&gt; UnfoldResult&lt;Seed, Result&gt; | undefined,
+): Array&lt;Result&gt; {
+    let results: Array&lt;Result&gt; = [];
+    let currentSeed = seed;
+    let isDone = false;
+
+    while (!isDone) {
+        const stepResult = fn(currentSeed);
+        if (stepResult) {
+            // When we have a value, we update our state
+            results.push(stepResult.result);
+            currentSeed = stepResult.seed;
+        } else {
+            // When we have no value, we terminate
+            isDone = true;
+        }
+    }
+
+    return results;
+}</code></pre></figure>
+
+<p>Here’s an example of its usage. We can generate the even numbers 2 through 10 by specifying a starting value, immutable “update” behavior, and a termination condition:</p>
+
+<figure><pre><code data-language="typescript">const twoThroughTen = unfold(1, (seed) =&gt; seed &lt; 6 ? {
+    seed: seed + 1,
+    result: seed * 2
+} : undefined);
+
+// result is [2, 4, 6, 8, 10]</code></pre></figure>
+
+<p>We can see here that, at every step of <code>unfold</code>, we create an object inside of <code>unfold</code>’s argument, just to deliver two values that are immediately pulled back out inside of <code>unfold</code>. These objects are immediately discarded and must be collected by the garbage collector. As we’ll see in the benchmarks below, this garbage collection has a negative performance impact when operating on large arrays.</p>
+
+<p>The function that we pass to <code>unfold</code> needs to do two things: produce a new seed, and produce a result entry. There is no way around communicating these two separate values to <code>unfold</code> at each step. This shows the situation in which our technique will be applicable:</p>
+
+<ol>
+  <li>We pass a function argument to a higher-order function.</li>
+  <li>The function we provide will be invoked repeatedly.</li>
+  <li>The behavior of the higher-order function depends on the return value of the function it accepts.</li>
+  <li>The implementation of the higher-order function uses mutable state.</li>
+</ol>
+<h3 id="the-technique">
+  
+  
+    The technique <a href="#the-technique">#</a>
+  
+  
+</h3>
+    
+
+<p><code>unfold</code>’s behavior depends on local mutable state. We update that state based on the return value of the passed function. What if we cut out the middleman, and allowed the function being passed to update <code>unfold</code>’s state directly?</p>
+
+<p>Doing this using some sort of global state stored outside of <code>unfold</code> would be both easy and terrible. We need to provide a reference to the <strong>local</strong> variables. We can do so by moving our mutation logic into functions which reference the local variables using closure scope, and then providing these mutation functions to <code>unfold</code>’s argument:</p>
+
+<figure><pre><code data-language="typescript">function unfoldUnboxed&lt;Seed, Result&gt;(
+    seed: Seed,
+    // The generic argument T will be discussed later
+    fn: &lt;T&gt;(
+        seed: Seed,
+        step: (seed: Seed, result: Result) =&gt; T,
+        end: () =&gt; T,
+    ) =&gt; T,
+): Array&lt;Result&gt; {
+    let results: Array&lt;Result&gt; = [];
+    let currentSeed = seed;
+    let isDone = false;
+
+    function step(seed: Seed, result: Result) {
+        // Exactly the same as before.
+        // When we have a value, we update our state
+        results.push(result);
+        currentSeed = seed;
+    }
+
+    function end() {
+        // Exactly the same as before.
+        // When we have no value, we terminate
+        isDone = true;
+    }
+
+    // We don't update our own state inside this loop;
+    // we let `fn` do it for us.
+    while (!isDone) {
+        fn(currentSeed, step, end);
+    }
+
+    return results;
+}</code></pre></figure>
+
+<p>Here’s an example of its use, again computing the even numbers 2 through 10:</p>
+
+<figure><pre><code data-language="typescript">const twoThroughTenAgain = unfoldUnboxed&lt;number, number&gt;(1, 
+    (seed, step, end) =&gt; seed &lt; 6 ? step(seed + 1, seed * 2) : end());
+
+// result is [2, 4, 6, 8, 10]</code></pre></figure>
+
+<p>Note that the function accepted by <code>unfoldUnboxed</code> is now a higher-order function, which accepts two functions as arguments. This is a transformation into <a href="https://jnkr.tech/blog/cps-in-ts">continuation-passing style</a>. Rather than returning a value directly, a cps-transformed function passes its result to its provided function and returns that function’s result. This wins us two things<sup id="fnref:1"><a href="#fn:1" rel="footnote" role="doc-noteref">1</a></sup>:</p>
+
+<ul>
+  <li>We move from returning a value, which we can only do with a single value, to invoking a function, which we can do with multiple values.</li>
+  <li>We can reuse the data structure used for transmitting data between the two communicating functions. Previously this data structure was an object; now it is two functions.</li>
+</ul>
+
+<p>Now we can see why it’s important to this technique that the function in question be invoked multiple times. We haven’t done away with boxing entirely, because we now have functions wrapping <code>unfoldUnboxed</code>’s local state. However, because these functions can be reused, we’re no longer boxing on every function invocation. We pay a constant cost for a linear speedup.<sup id="fnref:2"><a href="#fn:2" rel="footnote" role="doc-noteref">2</a></sup></p>
+
+<p>Note the type parameter <code>T</code> on the signature of <code>fn</code> inside the signature of <code>unfoldUnboxed</code>. This is essential to the safety of this interface. Consider what would happen if we allowed <code>fn</code> to return another value, like <code>undefined</code>:</p>
+
+<figure><pre><code data-language="typescript">type BadFn&lt;Seed, Result&gt; =
+    (
+        seed: Seed,
+        step: (seed: Seed, result: Result) =&gt; undefined,
+        end: () =&gt; undefined,
+    ) =&gt; undefined;</code></pre></figure>
+
+<p>In this case the argument we passed to <code>unfoldUnboxed</code> could forget to call either of its continuations, leading to invalid behavior. We can force it to call a continuation by making it return a value which can only be obtained by invoking a continuation. A generic type <code>T</code> is perfect for this, because any (well-behaved) implementation of this function will not be able to know what <code>T</code> is, meaning that the type system will not allow users to “fake” any return value. In our implementation of <code>unfoldUnsafe</code> the actual <code>step</code> and <code>end</code> functions being passed do indeed return <code>undefined</code> but the type system hides this behind an abstraction barrier.</p>
+
+<p>The safety is not perfect here. Nothing prevents a caller from invoking <code>step</code> multiple times, for example. A language with proper linear types may be able to solve this by ensuring that <code>T</code> must be “disposed of”, and ensuring that the only allowed way to dispose of it is to return it. (If you find a way to do this in your language of choice, please <a href="https://jnkr.tech/contact">let me know!</a>).</p>
+
+<p>It’s worth mentioning that this use of generics is not possible in every language. Let’s look at the signature of <code>unfoldUnboxed</code> again:</p>
+
+<figure><pre><code data-language="typescript">type UnfoldUnboxedSignature&lt;Seed, Result&gt; = (
+    seed: Seed,
+    fn: &lt;T&gt;(
+        seed: Seed,
+        step: (seed: Seed, result: Result) =&gt; T,
+        end: () =&gt; T,
+    ) =&gt; T,
+) =&gt; Result;</code></pre></figure>
+
+<p>Note that the type parameter <code>T</code> is introduced on the right-hand side of the equals sign. The ability to do so is called “higher-rank polymorphism”, and it is relatively uncommon amongst mainstream languages. This further limits the applicability of the technique shown here.</p>
+<h3 id="benchmarks">
+  
+  
+    Benchmarks <a href="#benchmarks">#</a>
+  
+  
+</h3>
+    
+
+<p>So we’ve reduced boxing, but can this actually save runtime? A quick test says yes. For these tests I’m generating ranges of numbers, counting up or down from some starting point, by some step count, until an ending point is reached. First I generated a thousand values which specify the start and end points:</p>
+
+<figure><pre><code data-language="typescript">type Data = {
+    start: number;
+    stop: number;
+    step: number;
+};
+
+function randomBigNat(): number {
+    return Math.floor(Math.random() * 100_000) + 1;
+}
+
+function randomSmallNat(): number {
+    return Math.floor(Math.random() * 100) + 1;
+}
+
+function randomBoolean(): boolean {
+    return Math.random() &lt; 0.5;
+}
+
+function randomData(): Data {
+    let result;
+
+    if (randomBoolean()) {
+        result = {
+            start: -randomBigNat(),
+            stop: randomBigNat(),
+            step: randomSmallNat(),
+        };
+    } else {
+        result = {
+            start: randomBigNat(),
+            stop: -randomBigNat(),
+            step: -randomSmallNat(),
+        };
+    }
+
+    const steps = (result.stop - result.start) / result.step;
+
+    if (steps &gt; 10_000) return randomData();
+
+    return result;
+}
+
+export function generateData(): Array&lt;Data&gt; {
+    let results: Array&lt;Data&gt; = [];
+
+    for (let i = 0; i &lt; 1000; i++) {
+        results.push(randomData());
+    }
+
+    return results;
+}</code></pre></figure>
+
+<p>Here’s some summary stats on the data that was produced, done by checking how many steps each piece of data will cause the functions to execute:</p>
+
+<div><pre><code data-language="plaintext">Summary stats on step counts
+----------------------------
+Mean:    2428.8026429893903
+Median:  1761.2608695652175
+Minimum: 27.87142857142857
+Maximum: 9719.29411764706
+
+Step counts, bucketed by size:
+0-1001:    191
+1001-2002: 386
+2002-3003: 166
+3003-4004: 86
+4004-5005: 60
+5005-6006: 36
+6006-7007: 31
+7007-8008: 16
+8008-9009: 15
+9009-10010: 13
+</code></pre></div>
+
+<p>We can see that there is a decent range of input sizes.</p>
+
+<p>Next I defined the functions which consume this data:</p>
+
+<figure><pre><code data-language="typescript">function runBoxed(): Array&lt;number&gt; {
+    let result = new Array(data.length);
+
+    for (let i = 0; i &lt; data.length; i++) {
+        const input = data[i]!;
+
+        result[i] = unfoldBoxed(input.start, (seed) =&gt;
+            seed &lt; input.stop
+                ? {
+                      seed: seed + input.step,
+                      result: seed,
+                  }
+                : undefined,
+        );
+    }
+
+    return result;
+}
+
+function runUnboxed(): Array&lt;number&gt; {
+    let result = new Array(data.length);
+
+    for (let i = 0; i &lt; data.length; i++) {
+        const input = data[i]!;
+        result[i] = unfoldUnboxed&lt;number, number&gt;(
+            input.start,
+            (seed, step, end) =&gt;
+                seed &lt; input.stop ? step(seed + input.step, seed) : end(),
+        );
+    }
+
+    return result;
+}</code></pre></figure>
+
+<p>And finally, I recorded how long it took to run each of these functions ten times. Here’s the stats for thirty runs. Times are measured in milliseconds:</p>
+
+<div><pre><code data-language="plaintext">Boxed results:
+----------------------
+minimum:         136.7
+maximum:         168.5
+mean:            147.9
+median:          144.8
+std. deviation:  7.58
+
+Unboxed results:
+----------------------
+minimum:         101.3
+maximum:         117.9
+mean:            111.4
+median:          111.5
+std. deviation:  3.89
+
+Boxed is 1.29x slower than unboxed
+</code></pre></div>
+
+<p>Not a bad speedup! Nothing earth shattering, but definitely nontrivial. It’s worth noting that the unboxed runtime was not only faster, but also more predictable. I assume this was due to the complexity of the garbage collector not needing to come into play while the unboxed implementation was running.</p>
+
+<p>Benchmarks were run on Node.js version 26.15.0. The full benchmark code may be viewed <a href="https://github.com/josephjunker/examples/tree/master/multiple-returns/benchmarks/run-benchmarks.mts">here</a>.</p>
+<h3 id="discussion">
+  
+  
+    Discussion <a href="#discussion">#</a>
+  
+  
+</h3>
+    
+
+<p>Any conversation about synchronous runtime performance in JavaScript needs to come with the asterisk that JavaScript is not a great language to do CPU-bound work in. That said, sometimes we have to use languages outside of their optimal use-case, and it never hurts to have extra techniques to help us when we do so. I have not benchmarked this technique in other languages but I suspect that JavaScript is not the only language in which this could cause a speedup. Again, if you run similar benchmarks in your language of choice please <a href="https://jnkr.tech/contact">tell me about it</a>.</p>
+
+<p>This is not the only way to avoid boxing. A previous version of this post claimed that “most” mainstream languages require boxing for multiple return values, but many of them now support the return of stack-allocated tuples and structs. Packing multiple values into a stack-allocated data structure avoids the heap, which means avoiding the overhead of allocations and garbage collection. Thank you to the commenters who pointed out this inaccuracy.</p>
+
+<p>More than anything I find it really cool that continuation-passing style can be used for performance optimizations like this. CPS comes from deep within the functional programming world and I love seeing cases where functional programming techniques can be used to improve runtime performance. I also like that this shows an argument for higher-rank types beyond their standard application for <a href="https://jnkr.tech/blog/church-encodings-of-simple-adts">Church encodings</a>. I believe that higher-rank polymorphism is an underappreciated language feature so I’m happy that I was able to find a new (to me) way to apply it.</p>
+
+<p>This technique came to me while on a walk recently and I haven’t seen anything similar written down anywhere. Very little is new under the sun, though, and I expect that I am not the first person to come up with this. If anyone knows of other resources or writing about this or similar techniques I would really appreciate being provided with references.</p><hr>
+
+<p><em>Thank you to <a href="https://wolfgirl.dev/">PolyWolf</a> for providing feedback on an earlier draft of this post.</em></p>
+
+<p><em>All code samples in this post are released into the public domain under a Creative Commons 0 license. Code samples and full license text may be found <a href="https://github.com/josephjunker/examples/tree/master/multiple-returns">here</a>.</em></p><hr>
+
+<div role="doc-endnotes">
+  <ol>
+    <li id="fn:1">
+      <p>There is a third benefit here, in this specific case. We’ve removed duplication between the conditional logic inside <code>unfold</code> and inside the argument to <code>unfold</code>. There is no <code>if</code> statement inside of <code>unfoldUnboxed</code>, because its behavior is already driven by the decision made inside its argument.&nbsp;<a href="#fnref:1" role="doc-backlink">↩</a></p>
+    </li>
+    <li id="fn:2">
+      <p>The constant number of functions which we must create will most easily correspond to the number of alternatives in the boxing type that’s being replaced. <code>UnfoldResult</code> can be either an object with two fields, or <code>undefined</code> (which can be thought of as an object with zero fields). The result of our CPS transformation is a function with two arguments and a function with zero arguments. The implication should be clear to anyone who is familiar with <a href="https://jnkr.tech/blog/church-scott-encodings-of-adts">Scott encodings</a>: we can apply this optimization to functions which returns more complex algebraic data types by providing continuations which are equivalent to those data types’ Scott encodings.&nbsp;<a href="#fnref:2" role="doc-backlink">↩</a></p>
+    </li>
+  </ol>
+</div>
+
+</div></div>
