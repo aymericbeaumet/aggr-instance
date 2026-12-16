@@ -1,0 +1,50 @@
+---
+title: How Meesho lets AI clear low-risk pull requests
+link: https://openai.com/business/customer-stories/meesho-code-review-codex
+source: openai-com
+published: 2026-12-15T08:00:00Z
+updated: 2026-12-15T08:00:00Z
+first_seen: 2026-12-16T07:58:22.506259265Z
+summary: Built with GPT‑6.1 Sol and the Codex SDK, Meesho’s code review system checks for proven bugs and flags higher-risk changes for human review.
+content: extracted
+html: 2026-12-15-how-meesho-lets-ai-clear-low-risk-pull-requests.html
+remote_preview:
+  url: https://images.ctfassets.net/kftzwdyauwt9/1ZxLeBjivfDXeYCjecRiM5/97480570d4b4c9a6afa77ecb7b76e762/meesho-vellum-seo-layout-proof.png?w=1600&h=900&fit=fill
+  alt: Black OpenAI and Meesho wordmarks flank a panel of layered amber vellum on white.
+---
+
+[Meesho](https://www.meesho.com/) is an Indian e-commerce marketplace. Many of its customers live outside major cities and are buying online for the first time. “They are new to this entire experience of buying or selling online,” says Vibin Reddy, principal engineer at Meesho.
+
+As AI writes more code across the industry, a change can look safe in one service and still affect the services that depend on it. Meesho built mReview with [GPT‑6.1 Sol](https://openai.com/index/introducing-gpt-6-1-sol/) and the [Codex SDK](https://developers.openai.com/codex/sdk/) to catch those problems while developers are still working on a change. Meesho tracks the share of bugs mReview catches on its own and the share of its comments developers resolve.
+
+For Vibin, that second measure is the clearest sign of whether engineers trust mReview.
+
+> “We know the developers are trusting the tool only if they’re resolving the comments.”
+
+— Vibin Reddy, Principal Engineer, Meesho
+
+## Checking the evidence before flagging a bug
+
+The bugs that are hardest to catch in review often sit outside the lines an engineer changed, so mReview’s agents read the code around a change, not just the change itself. One agent looks for errors in how the code works, another for security issues, and another for changes that could slow down an application. The agents flag possible issues even when they’re unsure. At this stage, missing a bug costs more than a false alarm.
+
+Then, a separate agent checks each finding. It traces the change through the code that calls it and the services it interacts with. If it can’t point to code that supports the finding, mReview leaves it out of the comments on the pull request. Another agent combines duplicate findings and selects the most important issues to post; only blockers and warnings reach the pull request.
+
+For Vibin, the appeal of GPT‑6.1 Sol is that Meesho can afford to have the model reason through problems that span large amounts of code. “You can throw very hard problems and also lots of data at it, which previously used to be very costly and just wouldn’t scale,” he says.
+
+## Catching a blind spot in an automated test
+
+In one example from Vibin, a pull request added product prices to an analytics report, along with a test meant to check that each price stayed lined up with the right item on the page. But the test gave every item the same price.
+
+As mReview pointed out in a comment it marked as a blocker, swapping two items wouldn’t change the result. The test would pass even if the order was wrong, and it never checked which item each price belonged to. The engineer gave each item its own price, added the missing check and pushed the fix within a few seconds, before the change merged.
+
+A test that can’t fail is easy to miss in review because nothing breaks, and catching one matters more as coding agents write more of the tests.
+
+## Reserving human review for higher-risk changes
+
+mReview also assesses the risk of each pull request. When it’s uncertain, it assigns a higher risk level so an engineer can take a closer look. mReview approves a pull request automatically only when it's rated low risk and every comment on it has been resolved.
+
+Low-risk changes move faster, while reviewers focus their time on changes that could affect other services.
+
+## Get OpenAI for Business updates
+
+Product updates, practical guides, upcoming events, and more.

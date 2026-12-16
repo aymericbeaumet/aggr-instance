@@ -1,0 +1,128 @@
+<div id="readability-page-1" class="page"><div> 
+<h2>
+	<a id="highlights-tldr" href="#highlights-tldr" rel="nofollow">
+		
+	</a>
+	<span>
+		Highlights (TL;DR)
+	</span>
+</h2>
+<p>NVIDIA <a href="https://huggingface.co/nvidia/Kumo-Labs-Tabular-Language-Predictor">Kumo-Labs Tabular Language Prediction (TLP)</a> is a multimodal large language model that uses NVIDIA Kumo Tabular, a tabular foundation model (TFM) encoder to make predictions on tabular data. </p>
+<p>It accepts a table together with text describing its columns, contents, and prediction task. It combines these descriptions with knowledge learned during LLM pretraining to guide predictions. In our evaluations, providing relevant descriptions reduced the number of example rows needed for accurate predictions.</p>
+<p>Kumo-Labs TLP was pre-trained on synthetic data only and is available through our open-source library under the OpenMDW-1.1 license for commercial use. Part of the NVIDIA <a href="https://huggingface.co/collections/nvidia/nvidia-kumo-structured">Kumo Structured</a> model collection, this research model is openly available on Hugging Face, with model code available on GitHub.</p>
+<ul>
+<li>Model Code: <a href="https://github.com/NVIDIA/structured-data-models" rel="nofollow">https://github.com/NVIDIA/structured-data-models</a> </li>
+<li>Model Weights: <a href="https://huggingface.co/nvidia/Kumo-Labs-Tabular-Language-Predictor">https://huggingface.co/nvidia/Kumo-Labs-Tabular-Language-Predictor</a></li>
+</ul>
+<h2>
+	<a id="why-tabular-data-unlocks-new-capabilities-for-llms" href="#why-tabular-data-unlocks-new-capabilities-for-llms" rel="nofollow">
+		
+	</a>
+	<span>
+		Why tabular data unlocks new capabilities for LLMs
+	</span>
+</h2>
+<p>Much of the world's operational data lives in tables: payments, claims, orders, and patient records. Making predictions from this data often depends on knowledge that sits outside the table. For example, a fraud analyst looking at four labeled payments from a new merchant also knows what each field records, which patterns signal fraud, and which rule the bank changed last week.</p>
+<p>Despite the abundance of tabular operational data, LLMs struggle to reason over large tables. To ingest tabular data, rows must be ‘textified,’ that is, converted into text format. This process can obscure structure and quickly consume the context window.  Agentic approaches that call analysis libraries can be effective, but do not scale well to batched predictions. With a small number of examples, however, LLMs have proven to be strong in-context learners and predictors. Text inputs allow domain experts to express their knowledge directly in prompts. Previously, data scientists would have needed to translate that knowledge into model assumptions or features for each use case. </p>
+<p>Separately, TFMs have changed the landscape of tabular data science, much as  LLMs have changed natural language processing. When TFMs match or surpass the performance of task-specific models out of the box, they can reduce the need for training and feature engineering from scratch. </p>
+<p>A natural question arises: Can we combine the advantages of TFMs with those of LLMs? Kumo-Labs TLP answers precisely this question.</p>
+<h2>
+	<a id="how-kumo-labs-tlp-works" href="#how-kumo-labs-tlp-works" rel="nofollow">
+		
+	</a>
+	<span>
+		How Kumo-Labs TLP Works
+	</span>
+</h2>
+<p>Inspired by vision-language models (VLMs) such as LLaVA, Kumo-Labs TLP treats a table as a new input modality for an LLM. A TFM reads the labeled rows together with the query row. Our published model uses the NVIDIA KumoTabular model as the TFM and NVIDIA Nemotron 3 Nano as the LLM. A small, trained projector then maps the TFM's representation of the query into the LLM's token embedding space as a handful of tokens. These tokens take up the same portion of the LLM's context regardless of how many rows the TFM reads. This lets Kumo-Labs TLP learn from tables far too large to serialize: the 71,000-row table in our timing tests would take over 21 million tokens as text, about 80x the 262K-token context window of Nemotron 3 Nano and 20x the context window of frontier LLMs at the time of writing.</p>
+<p>The rest of the prompt is ordinary text:</p>
+<ul>
+<li>the table description;</li>
+<li>each column's name and notes;</li>
+<li>the query's values;</li>
+<li>the list of classes, each mapped to an answer letter.</li>
+</ul>
+<p>The LLM answers with a single letter, and its probabilities over those letters become TLP's class probabilities.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6a3a5406ee74945e9f5fa547/VqGgh9XBk3l9vPb3fZ4lk.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6a3a5406ee74945e9f5fa547/VqGgh9XBk3l9vPb3fZ4lk.png" alt="architecture_nvidia_encoder"></a></p>
+<p>During training, both the TFM and the LLM are fine-tuned with low-rank adapters (LoRA), while the projectors are trained in full. Kumo-Labs TLP also learns soft prompt tokens shared across tables: four after the table description and four after each column. The training corpus pairs tables with descriptions, study findings, and labeling rules to teach the model how to weigh evidence from the rows against the supplied text, including when that text should override patterns in the data.</p>
+<h2>
+	<a id="how-kumo-labs-tlp-was-trained" href="#how-kumo-labs-tlp-was-trained" rel="nofollow">
+		
+	</a>
+	<span>
+		How Kumo-Labs TLP was Trained
+	</span>
+</h2>
+<p>For best results, the LLM and Kumo-Labs TFM need to be trained to work together. LLMs are usually not trained on data that requires statistical analysis of tabular data, while TFMs are trained on data stripped of semantics. To align the two, we create a synthetic alignment corpus.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6a3a5406ee74945e9f5fa547/zTUn0A4xx3RvPq0J5sR7Q.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6a3a5406ee74945e9f5fa547/zTUn0A4xx3RvPq0J5sR7Q.png" alt="training_nvidia"></a></p>
+<p>Just like the training data for <a href="https://huggingface.co/blog/nvidia/kumo-tabular">Kumo Tabular</a>, data is sampled from a <em>Structural Causal Model (SCM)</em>. To add semantic knowledge, the schemas are written by an LLM, ensuring that the introduced correlations reflect world knowledge. This differs from randomly generated SCMs (RandomSCM), as the schemas are world-knowledge-aware,  giving raise to our custom type of Structural Causal Models: WorldSCM. </p>
+<p>However, relevant context is not given only in column and category names. Most relevant knowledge appears as user instructions, task descriptions, and context documentation.
+Using an LLM, we create a rich description to accompany each generated training table.
+We achieve relevancy of the description in multiple ways: by giving the LLM access to the SCM or access to a larger data sample, or by artificially introducing a labelling shift between train and test data. In all of these cases, the description text contains information not present in the table alone, training the Kumo-Labs TLP model to combine both sources of information.</p>
+<p>We train the model for 10,000 steps on over 1 million generated examples, which will be released soon together with the code.</p>
+<h2>
+	<a id="performance" href="#performance" rel="nofollow">
+		
+	</a>
+	<span>
+		Performance
+	</span>
+</h2>
+<p>We evaluated Kumo-Labs TLP against its component TFM and LLM on 31 datasets compiled from those tables from the popular tabular benchmarks TabArena, BeyondArena &amp; STRABLE, which are designed for classification on up to 8 classes, and support up to 8192 context rows. For each of these tables, we agentically created prompts to provide text descriptions grounded in published sources from the benchmarks. Prompts were engineered to minimize prediction error on a held-out validation split not included in the experiments below. In plots (a) and (b) below, we show that Kumo-Labs TLP is a better classifier than the sum of its parts. In plot (c), we measure the inference runtime performance of Kumo-Labs TLP over the LLM as context increases.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6a3a5406ee74945e9f5fa547/irHpjacIID0GYeWe3uTxf.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6a3a5406ee74945e9f5fa547/irHpjacIID0GYeWe3uTxf.png" alt="overview_top3_panels"></a></p>
+<p>We observe that at low context row sizes - i.e., small numbers of labelled rows - Kumo-Labs TLP outperforms both the TFM and LLM on binary classification AUROC (higher is better), showcasing the ability for textual knowledge to ‘substitute’ for the lack of labelled examples. To illustrate this, we note that the TFM required 64-256 context rows to match TLP’s performance on just 2 rows. In general, at low context sizes, TLP improves on AUROC vs. the TFM by up to 22%, and on the LLM by 12%.</p>
+<p>At higher context sizes, the LLM runs out of context and degrades in performance far below the TFM: this is where tabular foundation models shine. Kumo-Labs TLP stays ahead or within error of its component TFM, with the gap narrowing as the row count increases. We surmise that at high context sizes, the statistical patterns in these benchmark datasets encapsulate everything our engineered prompts do.</p>
+<p>On multiclass classification datasets, we measure negative log-likelihood (lower is better). Here we see a similar story, except that the LLM performance is below the TFM at every context size; nevertheless, Kumo-Labs TLP holds a significant advantage over both, narrowing against the TFM as context size increases.</p>
+<p>Finally, we compare runtimes of Kumo-Labs TLP vs. its components (lower is better, with a log-scale on the y-axis). The TFM runtime is a strict lower bound, since it is a subsection of the Kumo-Labs TLP architecture. At low numbers of rows, the LLM forward-pass dominates inference runtime cost, but since Kumo-Labs TLP’s prompt length does not increase with row count, it stays roughly constant before approaching the TFM’s inference runtime as that starts to dominate at higher context sizes. At the largest context size where the LLM still runs, Kumo-Labs TLP demonstrates 15x faster inference.</p>
+<h2>
+	<a id="limitations" href="#limitations" rel="nofollow">
+		
+	</a>
+	<span>
+		Limitations
+	</span>
+</h2>
+<p>Kumo-Labs TLP is trained for classification tasks only, on up to 10 target classes. In order for the model to perform well on prediction tasks, text descriptions of the table and columns must be supplied. In training and our main results, Kumo-Labs TLP saw at least 1 example of each class in its tabular context rows; in the paper, we present a case study on unseen-class prediction that shows promise for this architecture in future research.</p>
+<p>Text accompanying tables is subject to the same context limits as the underlying LLM - in the case of Nemotron 3 Nano, this is 262k tokens.</p>
+<h2>
+	<a id="getting-started" href="#getting-started" rel="nofollow">
+		
+	</a>
+	<span>
+		Getting Started
+	</span>
+</h2>
+<p>Kumo-Labs TLP runs via NVIDIA's recently released GPU-native library, structured-data-models. The library downloads the weights from the hub on first use and provides the preprocessing, prompt construction, model inference, along with benchmarking code and descriptions measured in the paper. The code below demonstrates the model in action on the classic iris dataset:</p>
+<pre><code data-language="python">import sdm  # structured-data-models
+
+table = sdm.TableTensor.from_pandas(
+    df=df,  # the iris dataset with species in a 'target' column.
+    stypes=sdm.infer_stypes(df, overrides={"target": "categorical"}),
+    device=device,
+)
+model = sdm.models.kumo.KumoLabsTLP(device=device)
+
+probs = model(
+    x_context=table[:15].drop_columns("target"),
+    y_context=table[:15, "target"],
+    x_query=table[15:47].drop_columns("target"),
+    description="Flower measurements of iris plants",
+    column_descriptions={
+        "sepal length (cm)": "Length of the sepal in centimeters",
+        "sepal width (cm)": "Width of the sepal in centimeters",
+        "petal length (cm)": "Length of the petal in centimeters",
+        "petal width (cm)": "Width of the petal in centimeters",
+        "target": "Iris species",
+    }
+)
+</code></pre>
+<h2>
+	<a id="acknowledgements" href="#acknowledgements" rel="nofollow">
+		
+	</a>
+	<span>
+		Acknowledgements
+	</span>
+</h2>
+<p>This work was co-authored in collaboration with Vignesh Kothapalli and Rishabh Ranjan from Stanford InfoLab. We would like to thank them for their contribution.</p>
+</div></div>
