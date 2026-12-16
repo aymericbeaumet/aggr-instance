@@ -1,0 +1,291 @@
+<div id="readability-page-1" class="page"><div data-astro-cid-qjtkll3n=""><p data-astro-cid-rovsuznf="">Static API tokens are a liability: if one leaks, it stays valid until you notice and revoke it.</p><p data-astro-cid-rovsuznf=""><a href="https://openid.net/developers/how-connect-works/"><u>OpenID Connect (OIDC)</u></a>&nbsp;workload identity narrows that window by replacing static keys with short-lived tokens. But OIDC still leaves two secrets in your application's hands — the OIDC token your platform signs, and the short-lived credential the external service returns. If either token leaks, an attacker may be able to use it before it expires.</p><p data-astro-cid-rovsuznf="">This is the same boundary problem that teams building AI agents and sandboxes are grappling with right now. To keep secrets out of untrusted code, the industry has converged on credential-injecting egress proxies — keeping API keys outside the sandbox and injecting them only on outbound requests to allowlisted hosts. That keeps keys out of the sandbox, but most egress proxies still hold long-lived static keys (or raw OIDC tokens) in memory.</p><p data-astro-cid-rovsuznf="">We looked at both problems and asked: how can we enforce that boundary directly in the Cloudflare Workers runtime? How can we keep both the OIDC token and the short-lived provider credential completely out of your Worker's reach, to prevent vulnerabilities?</p><p data-astro-cid-rovsuznf="">The answer, on Cloudflare, is <a href="https://blog.cloudflare.com/workers-environment-live-object-bindings/"><u>capability bindings</u></a>. Capability bindings already eliminate credential leaks for Cloudflare services — when you bind a Worker to a KV namespace or D1 database, your Worker never sees an API key, and you cannot leak an API key if there is no API key. But until now, that guarantee stopped the moment your Worker talked to an external cloud or inference provider.</p><p data-astro-cid-rovsuznf="">And so today we’re making <a href="https://developers.cloudflare.com/workers/configuration/federated-credentials/"><u>two new bindings available in the Cloudflare Workers runtime</u></a>, in open beta:</p><ul><li><strong>Federated credential bindings&nbsp;(</strong><code>federated_credentials</code><strong>)</strong>&nbsp;extend capability bindings across cloud boundaries by exposing a scoped <code>fetch()</code>&nbsp;API, with built-in support for AWS, Google Cloud, Anthropic, and OpenAI today, and more providers coming soon.</li><li><strong>OIDC token bindings (</strong><code>oidc_tokens</code><strong>)</strong>&nbsp;return a raw signed OIDC JWT via <code>getToken()</code>&nbsp;for custom providers and internal APIs.</li></ul><h2 data-astro-cid-rovsuznf="">Your code calls fetch(). The Workers runtime handles auth</h2><p data-astro-cid-rovsuznf="">With <code>federated_credentials</code>, you get the security guarantees of a credential-injecting egress proxy directly in your Worker — with no sidecar container, no certificate authority to manage, and zero static keys.</p><p data-astro-cid-rovsuznf="">Here is what it looks like in practice. For example, to connect a Worker to AWS, start by declaring a <code>federated_credentials</code>&nbsp;binding on your Worker and deploying it:</p><div><pre><code>// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "orders-worker",
+    entrypoint,
+    compatibilityDate: "2026-12-07",
+    env: {
+      ORDERS_AWS: bindings.federatedCredential({
+        provider: "aws",
+        roleArn: "arn:aws:iam::123456789012:role/orders-worker",
+        region: "eu-west-1",
+      }),
+    },
+  },
+});</code></pre></div><p data-astro-cid-rovsuznf="">Cloudflare assigns your Worker a permanent <code>&lt;WORKER_ID&gt;</code>&nbsp;on its first deploy (retrievable with <code>cf workers get &lt;WORKER_NAME&gt;</code>&nbsp;or the Cloudflare API). That ID stays the same if you rename the Worker, and changes if you delete and recreate it — so deleting and recreating a Worker with the same name can never hijack an existing role.</p><p data-astro-cid-rovsuznf="">Next, register the Cloudflare <code>/federated</code>&nbsp;issuer as an IAM OIDC identity provider in AWS and pin your IAM role trust policy to that Worker's subject:</p><div><pre><code>{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": {
+        "Federated": "arn:aws:iam::123456789012:oidc-provider/oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;/federated"
+      },
+      "Action": "sts:AssumeRoleWithWebIdentity",
+      "Condition": {
+        "Bool": { "sts:RoleAuthorizedByIdp": "true" },
+
+        "StringEquals": {
+          "oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;/federated:aud": "sts.amazonaws.com",
+          "oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;/federated:sub": "worker:&lt;WORKER_ID&gt;"
+        }
+      }
+    }
+  ]
+}</code></pre></div><p data-astro-cid-rovsuznf="">And with that, your Worker gets a <code>fetch()</code>&nbsp;API that signs requests with AWS SigV4 automatically:</p><div><pre><code>export default {
+  async fetch(_request: Request, env: Env): Promise&lt;Response&gt; {
+    const s3Response = await env.ORDERS_AWS.fetch("https://orders-bucket.s3.eu-west-1.amazonaws.com/latest.json");
+
+    return Response.json({ s3Status: s3Response.status });
+  },
+} satisfies ExportedHandler&lt;Env&gt;;</code></pre></div><p data-astro-cid-rovsuznf="">The same pattern above works for inference providers like Anthropic and OpenAI, meaning you no longer have to store long-lived API keys as secrets:</p><div><pre><code>import Anthropic from "@anthropic-ai/sdk";
+
+export default {
+  async fetch(_request: Request, env: Env): Promise&lt;Response&gt; {
+    const anthropic = new Anthropic({
+      // The binding strips the placeholder value before forwarding.
+      apiKey: "oidc-managed",
+      fetch: (url, init) =&gt; env.ANTHROPIC.fetch(url, init),
+    });
+
+    const message = await anthropic.messages.create({
+      model: "claude-sonnet-5-5",
+      max_tokens: 256,
+      messages: [{ role: "user", content: "Summarize today's order volume." }],
+    });
+
+    return Response.json(message);
+  },
+} satisfies ExportedHandler&lt;Env&gt;;</code></pre></div><h2 data-astro-cid-rovsuznf="">Why both egress proxies and standard OIDC still leave secrets at risk</h2><p data-astro-cid-rovsuznf="">When engineering teams move away from static keys inside application code or agent sandboxes, they usually land on one of two approaches: a credential-injecting egress proxy holding static keys, or standard OIDC workload identity inside their application or proxy.</p><p data-astro-cid-rovsuznf="">Both are steps forward, but both leave sensitive credentials in userland memory:</p><div id="html-block-96nbtt0id"><table>
+  <tbody>
+    <tr>
+      <th>Approach</th>
+      <th>Static API keys stored?</th>
+      <th>Secrets in app / sandbox memory?</th>
+      <th>Secrets in egress proxy memory?</th>
+      <th>Handles token exchange &amp; SigV4?</th>
+      <th>Cloud-enforced non-extractability?</th>
+    </tr>
+    <tr>
+      <td>Static keys in app or sandbox</td>
+      <td>Yes</td>
+      <td>Yes</td>
+      <td>N/A</td>
+      <td>Manual / SDK</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td>DIY egress proxy with static keys</td>
+      <td>Yes (in proxy / vault)</td>
+      <td>No</td>
+      <td>Yes (long-lived static keys)</td>
+      <td>Usually only static headers</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td>Standard OIDC in app or proxy</td>
+      <td>No</td>
+      <td>Yes (if run in app)</td>
+      <td>Yes (if run in proxy)</td>
+      <td>Manual / heavyweight SDK</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td><code>federated_credentials</code> binding</td>
+      <td>No</td>
+      <td>No</td>
+      <td>No</td>
+      <td>Built in</td>
+      <td>Yes (<code>/federated</code> issuer)</td>
+    </tr>
+  </tbody>
+</table></div><p data-astro-cid-rovsuznf="">With standard OIDC, the code that handles the exchange holds two secrets in memory, whether it runs in your app or in an egress proxy:</p><ol><li>The signed OIDC JWT returned by the identity provider (IdP)</li><li>The temporary credential returned by the external provider (e.g.,&nbsp;OpenAI or Google Cloud)</li></ol><figure data-astro-cid-7nvefuv6=""><p><img src="https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=715&amp;h=338&amp;f=webp&amp;fit=cover&amp;position=center" srcset="https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=640&amp;h=303&amp;f=webp&amp;fit=cover&amp;position=center 640w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=715&amp;h=338&amp;f=webp&amp;fit=cover&amp;position=center 715w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=750&amp;h=355&amp;f=webp&amp;fit=cover&amp;position=center 750w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=828&amp;h=391&amp;f=webp&amp;fit=cover&amp;position=center 828w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=1080&amp;h=511&amp;f=webp&amp;fit=cover&amp;position=center 1080w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=1280&amp;h=605&amp;f=webp&amp;fit=cover&amp;position=center 1280w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=1430&amp;h=676&amp;f=webp&amp;fit=cover&amp;position=center 1430w" alt="" loading="lazy" decoding="async" data-image-placeholder-media="true" data-lightbox-src="/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A2YFVN5YYCD8XMRT6SAC.png&amp;w=1999&amp;h=944&amp;q=100&amp;f=webp" data-lightbox-width="1999" data-lightbox-height="944" data-astro-cid-7nvefuv6="true" sizes="(min-width: 715px) 715px, 100vw" data-astro-image="constrained" data-astro-image-fit="cover" data-astro-image-pos="center" width="715" height="338"></p></figure><p data-astro-cid-rovsuznf="">Even a short-lived credential can leak. Here are three ways that can happen in your application or egress proxy:</p><ul><li><strong>Accidental logging</strong>: Debug logs, error traces, or observability pipelines capture an Authorization header or token payload.</li><li><strong>SSRF and redirect replay</strong>: An application or proxy is tricked into following a 302 redirect or mismatching a host allowlist, forwarding a live credential to an attacker-controlled domain.</li><li><strong>Supply chain and prompt-injection exfiltration</strong>: A compromised npm package, malicious MCP tool, or injected instruction reads the credential out of memory and sends it elsewhere.</li></ul><p data-astro-cid-rovsuznf="">On top of these security risks, everyone ends up reimplementing the same plumbing: fetching a JWT, posting to a provider token endpoint, caching credentials with a refresh margin, and handling retries. You’re forced to either use heavyweight SDKs that abstract this away, or implement it yourself.</p><h2 data-astro-cid-rovsuznf="">How <code>federated_credentials</code>&nbsp;keeps tokens out of your Worker’s memory</h2><p data-astro-cid-rovsuznf="">Your Worker’s isolate never shares memory with the code that signs OIDC JWTs or exchanges provider credentials. Cloudflare handles OIDC signing, token exchange, caching, and request authentication outside your Worker's execution context.</p><figure data-astro-cid-7nvefuv6=""><p><img src="https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=715&amp;h=348&amp;f=webp&amp;fit=cover&amp;position=center" srcset="https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=640&amp;h=311&amp;f=webp&amp;fit=cover&amp;position=center 640w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=715&amp;h=348&amp;f=webp&amp;fit=cover&amp;position=center 715w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=750&amp;h=365&amp;f=webp&amp;fit=cover&amp;position=center 750w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=828&amp;h=403&amp;f=webp&amp;fit=cover&amp;position=center 828w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=1080&amp;h=526&amp;f=webp&amp;fit=cover&amp;position=center 1080w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=1280&amp;h=623&amp;f=webp&amp;fit=cover&amp;position=center 1280w, https://blog.cloudflare.com/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=1430&amp;h=696&amp;f=webp&amp;fit=cover&amp;position=center 1430w" alt="" loading="lazy" decoding="async" data-image-placeholder-media="true" data-lightbox-src="/_image?href=https%3A%2F%2Fblog.cloudflare.com%2F_emdash%2Fapi%2Fmedia%2Ffile%2F01M9Y4A4RMYS19PK4SPS9P9C58.png&amp;w=1999&amp;h=974&amp;q=100&amp;f=webp" data-lightbox-width="1999" data-lightbox-height="974" data-astro-cid-7nvefuv6="true" sizes="(min-width: 715px) 715px, 100vw" data-astro-image="constrained" data-astro-image-fit="cover" data-astro-image-pos="center" width="715" height="348"></p></figure><p data-astro-cid-rovsuznf="">The only thing your application receives is an <code>env.&lt;BINDING&gt;.fetch(request)</code>&nbsp;binding — which it can only use to call the configured provider (such as&nbsp;Google Cloud, OpenAI, etc.).</p><p data-astro-cid-rovsuznf="">When your Worker calls the <code>env.&lt;BINDING&gt;.fetch(request) </code>binding, the following steps happen:</p><ol><li><strong>Validate the destination first.</strong>&nbsp;Before signing a token or calling a provider exchange endpoint, the binding rejects non-HTTPS URLs, custom ports, URL userinfo, and any host outside the provider's allowlist.</li><li><strong>Sign and exchange on a cache miss.</strong>&nbsp;If no fresh credential exists in the OIDC binding isolate's in-memory cache, Cloudflare signs a fresh five-minute OIDC JWT and exchanges it with the provider's token endpoint.</li><li><strong>Strip caller credentials and block redirects.</strong>&nbsp;The binding sets <code>redirect: "manual"</code>&nbsp;on every request. It strips <code>Authorization</code>&nbsp;and provider-specific headers such as <code>X-Amz-Security-Token</code>&nbsp;for AWS and <code>x-api-key</code>&nbsp;for Anthropic. It also removes signatures and tokens from the query string. An upstream 302 response can never trick the runtime into replaying an authorization header against an attacker's domain.</li><li><strong>Authenticate and forward the request.</strong>&nbsp;For AWS, the binding signs the request with AWS Signature Version 4 (SigV4) using the temporary STS credentials and sets <code>Authorization</code>, <code>X-Amz-Date</code>, and <code>X-Amz-Security-Token</code>. For Google APIs, Anthropic, and OpenAI, it puts the access token in the <code>Authorization</code>&nbsp;header. For Cloud Run, it puts the Google-signed ID token in <code>X-Serverless-Authorization</code>. The runtime sends the request and returns the Response to your Worker, without the OIDC JWT or the provider credential ever entering your Worker's memory.</li></ol><p data-astro-cid-rovsuznf="">Each signed JWT identifies the Cloudflare account and the specific Worker making the request. For example:</p><div><pre><code>{
+  "iss": "https://oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;/federated",
+  "sub": "worker:&lt;WORKER_ID&gt;",
+  "aud": "sts.amazonaws.com",
+  "https://aws.amazon.com/roles": ["arn:aws:iam::123456789012:role/orders-worker"],
+  "https://aws.amazon.com/role_session_name": "worker-&lt;WORKER_ID&gt;",
+  "https://aws.amazon.com/session_duration": 900,
+  "iat": 1796500000,
+  "exp": 1796500300,
+  "jti": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+}</code></pre></div><h2 data-astro-cid-rovsuznf="">Build your own binding to any provider, using <code>oidc_tokens</code>&nbsp;and Workers RPC</h2><p data-astro-cid-rovsuznf="">Today, <code>federated_credentials</code>&nbsp;supports AWS, Google Cloud, Anthropic, and OpenAI. What if you need to call another provider, or an internal API?&nbsp;What if you’re building your own egress proxy for sandboxes and untrusted code?</p><p data-astro-cid-rovsuznf="">We’ve built a <u>separate</u>&nbsp;binding for this —&nbsp;<code>oidc_tokens</code>. Rather than <code>fetch()</code>, <code>oidc_tokens</code>&nbsp;provides a <code>getToken()</code>&nbsp;method, which signs and returns a fresh JWT.</p><p data-astro-cid-rovsuznf="">Because <code>getToken()</code>&nbsp;puts a raw JWT in Worker memory, you should avoid adding <code>oidc_tokens</code>&nbsp;bindings to every application Worker. Instead, create a separate Worker with the <code>oidc_tokens</code>&nbsp;binding, and have other Workers call it via a <a href="https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/"><u>Service binding</u></a>. From the perspective of your application Workers, you get the same non-extractable security boundary as a <code>federated_credentials</code>&nbsp;binding, for any provider. Only your gateway Worker handles the JWT and the access token.</p><p data-astro-cid-rovsuznf="">For example, let’s say your teams need to read invoice JSON files from Azure Blob Storage without storing Azure client secrets or exposing tokens to calling Workers.</p><p data-astro-cid-rovsuznf="">First, configure the gateway Worker:</p><div><pre><code>// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "azure-storage-gateway",
+    entrypoint,
+    compatibilityDate: "2026-12-07",
+    workersDev: false,
+    env: {
+      AZURE_TENANT_ID: bindings.text("00000000-0000-0000-0000-000000000000"),
+      AZURE_CLIENT_ID: bindings.text("11111111-1111-1111-1111-111111111111"),
+      AZURE_STORAGE_ACCOUNT: bindings.text("acmeinvoices"),
+      AZURE_OIDC: bindings.oidcToken({
+        audience: "api://AzureADTokenExchange",
+        alg: "RS256",
+      }),
+    },
+  },
+});</code></pre></div><p data-astro-cid-rovsuznf="">Note two settings in that config: <code>alg: "RS256"</code>&nbsp;(because Microsoft Entra ID requires RSA signatures, whereas <code>oidc_tokens</code>&nbsp;defaults to <code>ES256</code>) and <code>workersDev: false</code>&nbsp;(so the gateway has no public URL and can only be reached by Workers in your account via a Service binding).</p><p data-astro-cid-rovsuznf="">When you deploy this Worker with <code>cf deploy</code>&nbsp;(or <code>wrangler deploy</code>), the CLI prints its issuer (<code>https://oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;</code>) and subject (<code>worker:&lt;WORKER_ID&gt;</code>). Register those values in a federated identity credential on your Microsoft Entra ID app registration, and grant that app read access to your storage container.</p><p data-astro-cid-rovsuznf="">Next, write the gateway Worker:</p><div><pre><code>// src/index.ts
+interface CachedToken {
+  accessToken: string;
+  fetchedAtMs: number;
+  refreshAtMs: number;
+}
+
+let cachedToken: CachedToken | undefined;
+
+async function getAzureStorageToken(env: Env): Promise&lt;string&gt; {
+  const now = Date.now();
+  if (cachedToken &amp;&amp; now &lt; cachedToken.refreshAtMs) {
+    return cachedToken.accessToken;
+  }
+
+  const assertion = await env.AZURE_OIDC.getToken();
+  const tokenUrl = `https://login.microsoftonline.com/${env.AZURE_TENANT_ID}/oauth2/v2.0/token`;
+
+  const response = await fetch(tokenUrl, {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id: env.AZURE_CLIENT_ID,
+      scope: "https://storage.azure.com/.default",
+      grant_type: "client_credentials",
+      client_assertion_type:
+        "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: assertion,
+    }),
+    redirect: "manual",
+  });
+
+  if (!response.ok) {
+    cachedToken = undefined;
+    throw new Error(
+      `Microsoft Entra ID token exchange failed (${response.status})`,
+    );
+  }
+
+  const data = (await response.json()) as {
+    access_token?: unknown;
+    expires_in?: unknown;
+  };
+  if (
+    typeof data.access_token !== "string" ||
+    !data.access_token ||
+    typeof data.expires_in !== "number" ||
+    !Number.isFinite(data.expires_in) ||
+    data.expires_in &lt;= 0
+  ) {
+    cachedToken = undefined;
+    throw new Error("Invalid Microsoft Entra ID token response");
+  }
+
+  const lifetimeMs = data.expires_in * 1000;
+  const refreshMarginMs = Math.min(5 * 60_000, Math.max(0, lifetimeMs / 3));
+
+  cachedToken = {
+    accessToken: data.access_token,
+    fetchedAtMs: now,
+    refreshAtMs: now + lifetimeMs - refreshMarginMs,
+  };
+  return cachedToken.accessToken;
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise&lt;Response&gt; {
+    const url = new URL(request.url);
+    const allowedHost = `${env.AZURE_STORAGE_ACCOUNT}.blob.core.windows.net`;
+
+    if (
+      url.protocol !== "https:" ||
+      url.hostname !== allowedHost ||
+      url.port !== "" ||
+      url.username !== "" ||
+      url.password !== ""
+    ) {
+      return new Response("Destination host not allowed", { status: 403 });
+    }
+
+    const accessToken = await getAzureStorageToken(env);
+    const headers = new Headers(request.headers);
+    headers.set("Authorization", `Bearer ${accessToken}`);
+    headers.set("x-ms-version", "2024-11-04");
+
+    const response = await fetch(url, {
+      method: request.method,
+      headers,
+      body:
+        request.method === "GET" || request.method === "HEAD"
+          ? undefined
+          : request.body,
+      redirect: "manual",
+    });
+
+    if (
+      response.status === 401 &amp;&amp;
+      cachedToken &amp;&amp;
+      Date.now() - cachedToken.fetchedAtMs &gt;= 60_000
+    ) {
+      cachedToken = undefined;
+    }
+
+    return response;
+  },
+} satisfies ExportedHandler&lt;Env&gt;;</code></pre></div><p data-astro-cid-rovsuznf="">The gateway enforces the Blob Storage host allowlist, overwrites any caller-supplied <code>Authorization</code>&nbsp;header, blocks redirects with <code>redirect: "manual"</code>, and evicts cached tokens on <code>401</code>&nbsp;responses. It never returns the <code>env.AZURE_OIDC</code>&nbsp;binding or a raw token back to the caller.</p><p data-astro-cid-rovsuznf="">Now configure a separate Worker, and bind it to the gateway:</p><div><pre><code>// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+  worker: {
+    name: "billing-app",
+    entrypoint,
+    compatibilityDate: "2026-12-07",
+    env: {
+      AZURE_STORAGE: bindings.worker({
+        worker: "azure-storage-gateway",
+      }),
+    },
+  },
+});
+</code></pre></div><p data-astro-cid-rovsuznf="">You can then call <code>env.AZURE_STORAGE.fetch()</code>&nbsp;from that application Worker — the same way you call a built-in <code>federated_credentials</code>&nbsp;binding:</p><div><pre><code>// src/index.ts
+export default {
+  async fetch(request: Request, env: Env): Promise&lt;Response&gt; {
+    const invoiceId = new URL(request.url).searchParams.get("id");
+    if (!invoiceId || !/^[a-z0-9_-]{1,64}$/i.test(invoiceId)) {
+      return new Response("Invalid id parameter", { status: 400 });
+    }
+
+    const blobResponse = await env.AZURE_STORAGE.fetch(
+      `https://acmeinvoices.blob.core.windows.net/invoices/${invoiceId}.json`,
+    );
+
+    return new Response(blobResponse.body, {
+      status: blobResponse.status,
+      headers: { "Content-Type": blobResponse.headers.get("Content-Type") ?? "application/octet-stream" },
+    });
+  },
+} satisfies ExportedHandler&lt;Env&gt;;
+</code></pre></div><p data-astro-cid-rovsuznf="">Application teams get a drop-in <code>fetch()</code>&nbsp;binding with zero network overhead between Workers. Neither the OIDC JWT nor the exchanged Azure access token ever enters the application’s Worker, and your platform team enforces the host allowlist, token exchange, and audit logging in one place. You can even restrict callers to specific domain operations instead of HTTP requests, by exposing methods over <a href="https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/rpc/"><u>Workers RPC</u></a>. And you can restrict who can view or edit the gateway Worker that handles the OIDC exchange, using <a href="https://blog.cloudflare.com/workers-granular-authorization"><u>Worker-level access controls</u></a>.</p><h3 data-astro-cid-rovsuznf="">Why <code>federated_credentials</code>&nbsp;and <code>oidc_tokens</code>&nbsp;are separate bindings with separate issuers</h3><p data-astro-cid-rovsuznf="">Cloudflare Workers implements two separate OIDC bindings on purpose:</p><ul><li><code>federated_credentials</code>&nbsp;exposes <code>fetch()</code>, and signs tokens with <code>https://oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;/federated</code>.</li><li><code>oidc_tokens</code>&nbsp;exposes <code>getToken()</code>, and signs tokens with <code>https://oidc.cloudflare.com/accounts/&lt;ACCOUNT_ID&gt;</code>.</li></ul><p data-astro-cid-rovsuznf="">Both issuers publish their own <code>/.well-known/openid-configuration</code>&nbsp;document pointing <code>jwks_uri</code>&nbsp;to your account's JWKS.</p><p data-astro-cid-rovsuznf="">This might sound like a boring implementation detail, but it is what allows your cloud trust policy to enforce non-extractability. For example, on the AWS side, you’d register only the <code>/federated</code>&nbsp;issuer as an IAM OIDC identity provider and reference it in your IAM role trust policy. This has the effect of requiring that <code>federated_credentials</code>&nbsp;must be used, and blocks the use of the raw <code>oidc_tokens</code>&nbsp;API, when calling AWS from your Worker. Whether that policy grants access to a specific Worker (by matching the sub claim) or to every Worker in your Cloudflare account, application developers deploying to that account can never see or accidentally leak the OIDC token or the short-lived STS credentials.</p><p data-astro-cid-rovsuznf="">Consider what could happen if this weren’t the case, and your AWS IAM role trusted a single shared issuer for both bindings. Even if your production Worker used <code>federated_credentials</code>, if an attacker compromised a deploy token, they could add an <code>oidc_tokens</code>&nbsp;binding to the Worker, call <code>env.MY_TOKEN.getToken()</code>, exchange the JWT for raw STS credentials, and exfiltrate them outside Cloudflare — bypassing host allowlists, redirect blocks, and role-chaining restrictions.</p><h3 data-astro-cid-rovsuznf="">Test in Worker Previews without risking using production credentials</h3><p data-astro-cid-rovsuznf="">When you're iterating on a branch, you don't want preview code accidentally assuming production IAM roles. <a href="https://blog.cloudflare.com/worker-previews"><u>Worker Previews</u></a>&nbsp;give each branch an isolated, production-like deployment under the same Worker — and <code>federated_credentials</code>&nbsp;and <code>oidc_tokens</code>&nbsp;preserve that boundary at the identity layer.</p><p data-astro-cid-rovsuznf="">First, Previews do not inherit production <code>federated_credentials</code>&nbsp;or <code>oidc_tokens</code>&nbsp;bindings. If you use <code>wrangler.jsonc</code>, configure Preview bindings under <code>previews.federated_credentials</code>&nbsp;or <code>previews.oidc_tokens</code>. In <code>cloudflare.config.ts</code>, use <code>isPreview</code>&nbsp;to select the staging role for Previews and the production role otherwise:</p><div><pre><code>// cloudflare.config.ts
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig(({ isPreview }) =&gt; ({
+  worker: {
+    name: "orders-worker",
+    entrypoint,
+    compatibilityDate: "2026-12-07",
+    env: {
+      ORDERS_AWS: bindings.federatedCredential({
+        provider: "aws",
+        roleArn: isPreview
+          ? "arn:aws:iam::123456789012:role/orders-worker-staging"
+          : "arn:aws:iam::123456789012:role/orders-worker",
+        region: "eu-west-1",
+      }),
+    },
+  },
+}));</code></pre></div><p data-astro-cid-rovsuznf="">Second, Preview deployments receive a distinct cryptographic identity in every signed JWT: <code>sub</code>&nbsp;becomes <code>worker:&lt;WORKER_ID&gt;:preview:&lt;PREVIEW_ID&gt;</code>, <code>execution</code>&nbsp;is set to <code>"preview"</code>, and <code>preview_id</code>&nbsp;identifies the Preview. In your production role’s trust policy, use <code>StringEquals</code>&nbsp;to match <code>sub</code>&nbsp;to <code>worker:&lt;WORKER_ID&gt;</code>&nbsp;exactly. That excludes Preview tokens.</p><p data-astro-cid-rovsuznf="">We’re also adding support for local development, via <a href="https://developers.cloudflare.com/workers/local-development/#remote-bindings"><u>remote bindings</u></a>. Once you’ve deployed your Worker at least once, you’ll be able to run your code locally while Cloudflare signs tokens with a distinct subject: <code>worker:&lt;WORKER_ID&gt;:dev</code>.</p><p data-astro-cid-rovsuznf="">Point the binding at a test role that trusts that exact subject, then set <code>dev: { remote: true }</code>&nbsp;on the binding in <code>cloudflare.config.ts</code>&nbsp;or <code>remote: true</code>&nbsp;in <code>wrangler.jsonc</code>. Both your Preview and production policies will reject these tokens —&nbsp;only your test policy will accept them. This lets you make requests to services that support OIDC from local development machines or agent sandboxes.</p><h2 data-astro-cid-rovsuznf="">Built for the post-quantum transition</h2><p data-astro-cid-rovsuznf="">We recently accelerated our timeline to make Cloudflare fully post-quantum by the end of 2027 under <a href="https://blog.cloudflare.com/project-quantum-leap/"><u>Project Quantum Leap</u></a>, including post-quantum JWT support across our interfaces by the end of Q2 2027.</p><p data-astro-cid-rovsuznf="">Today, OIDC bindings sign and advertise tokens with classical <code>ES256</code>&nbsp;or <code>RS256</code>&nbsp;signatures. If a quantum computer or cryptographic advance were to compromise those algorithms, an attacker could forge valid tokens and assume cloud roles. Defending against that risk means moving to post-quantum signature algorithms like <code>ML-DSA</code>&nbsp;(<a href="https://www.rfc-editor.org/info/rfc9964"><u>RFC 9964</u></a>).</p><p data-astro-cid-rovsuznf="">Upgrading workload identity across a fleet of services usually means updating signing code, key management, and auth libraries in every repository. With federated credential bindings, Cloudflare manages token signing, key rotation, JWKS publication, and provider token exchange for you. Cloudflare still needs to add post-quantum issuance and key discovery to Workers OIDC, and major cloud and AI providers do not yet verify ML-DSA OIDC tokens. As we and those providers ship support, Cloudflare can roll out post-quantum signing without you rewriting application code or updating auth libraries.</p><h2 data-astro-cid-rovsuznf="">Get started</h2><p data-astro-cid-rovsuznf="">The <code>federated_credentials</code>&nbsp;and <code>oidc_tokens </code>bindings are in open beta. The Cloudflare developer docs include step-by-step guides for configuring each provider — AWS IAM, Google Cloud, Anthropic, and OpenAI — with trust policy examples and SDK setup. Start with the <a href="https://developers.cloudflare.com/workers/configuration/federated-credentials/"><u>federated credentials documentation</u></a>&nbsp; to begin&nbsp;connecting to external services without static credentials.</p><p data-astro-cid-rovsuznf="">We’d love to hear which providers you want us to add built-in support for next. Tell us on X, and follow <a href="https://x.com/CloudflareDev"><u>@cloudflaredev</u></a>. We want to do everything possible to let developers building on Cloudflare replace the need for static API keys.</p></div></div>
