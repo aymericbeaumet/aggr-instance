@@ -1,0 +1,382 @@
+<div id="readability-page-1" class="page"><section id="content">
+        <article>
+            
+            <div>
+                
+                <p>This post is a brief introduction to <a href="https://en.wikipedia.org/wiki/Dependent_type">dependent types</a>,
+using Lean 4. This topic is very deep, and the goal of the
+post is just to provide a brief taste with a bit of motivation for why such
+capabilities are useful. I hope to elaborate on these subjects much more in
+future posts.</p>
+<div id="motivating-example-zipping-two-sequences">
+<h2>Motivating example: zipping two sequences</h2>
+<p>Suppose we want to <code>zip</code> two sequences together. This is a very common
+operation; for example, in Python:</p>
+<div><pre><code>&gt;&gt;&gt; list(zip(range(3), ['fee', 'fi', 'fo']))
+[(0, 'fee'), (1, 'fi'), (2, 'fo')]</code></pre></div>
+<p>Seeing this, an experienced programmer will immediately wonder "what happens
+if the two sequences have different lengths?"; according to the
+<a href="https://docs.python.org/3/builtins/functions.html#zip">Python documentation</a>,
+this is detected at run-time and the behavior can be controlled with
+a named parameter. By default, the length is trimmed to the shorter sequence:</p>
+<div><pre><code>&gt;&gt;&gt; list(zip(range(3), ['fee', 'fi', 'fo', 'fa']))
+[(0, 'fee'), (1, 'fi'), (2, 'fo')]</code></pre></div>
+<p>But when <code>strict=True</code> is passed, an exception is raised instead:</p>
+<div><pre><code>&gt;&gt;&gt; list(zip(range(3), ['fee', 'fi', 'fo', 'fa'], strict=True))
+---------------------------------------------------------------------------
+ValueError                                Traceback (most recent call last)</code></pre></div>
+<p>There's also a third variant of this behavior: <code>itertools.zip_longest</code> can
+be used to pad the shorter sequence with a configurable value until it matches
+the length of the longer sequence.</p>
+<p>Python is a dynamically typed language in which these semantics are to be
+expected. Let's talk about something more strict now: Rust.</p>
+<p>Rust's standard <code>zip</code> behaves like Python's default, trimming to the shorter
+input:</p>
+<div><pre><code>let pairs: Vec&lt;_&gt; = (0..3).zip(["fee", "fi", "fo", "fa"]).collect();
+println!("{pairs:?}");
+// [(0, "fee"), (1, "fi"), (2, "fo")]</code></pre></div>
+<p>For stricter behavior, we can reach for the popular <code>itertools</code> crate:</p>
+<div><pre><code>use itertools::Itertools;
+
+let pairs: Vec&lt;_&gt; = (0..3)
+    .zip_eq(["fee", "fi", "fo", "fa"])
+    .collect();
+// Panics: itertools: .zip_eq() reached end of one iterator before the other</code></pre></div>
+<p>But what if we want to reject such mismatches earlier? Can we somehow encode
+the size of the sequence in the type, so that the type checker can help us
+reject invalid <code>zip</code> calls?</p>
+<p>Yes, using dependent types!</p>
+</div>
+<div id="zipping-in-lean-with-dependent-types">
+<h2>zipping in Lean with dependent types</h2>
+<p>Let's begin by defining a new type <code>Vect</code>: a list whose length is part of
+its type:</p>
+<div><pre><code>inductive Vect (α : Type) : Nat → Type where
+  | nil : Vect α 0
+  | cons : α → Vect α n → Vect α (n + 1)
+  deriving Repr</code></pre></div>
+<p>The <code>Vect</code> type is parameterized by <code>α</code> - the type of its element, and
+a <code>Nat</code> representing its length. For example, here's a function that creates
+a <code>Vect</code> by replicating <code>n</code> instances of the value <code>x</code>:</p>
+<div><pre><code>def replicate {α : Type} (n : Nat) (x : α) : Vect α n :=
+  match n with
+  | 0 =&gt; .nil
+  | n + 1 =&gt; .cons x (replicate n x)</code></pre></div>
+<p>We'll also add a function that makes <code>Vect</code>s easier to print out using
+Lean's <code>#eval</code> directive:</p>
+<div><pre><code>def toList : Vect α n → List α
+  | .nil =&gt; []
+  | .cons x xs =&gt; x :: toList xs</code></pre></div>
+<p>Now we can implement a <code>zip</code> function; let's make it a bit more generic,
+taking any function to apply to each pair of elements from the input <code>Vect</code>s:</p>
+<div><pre><code>-- Both inputs must have the same length n; the result also has length n.
+def zipWith (f : α → β → γ) : Vect α n → Vect β n → Vect γ n
+  | .nil, .nil =&gt; .nil
+  | .cons x xs, .cons y ys =&gt; .cons (f x y) (zipWith f xs ys)</code></pre></div>
+<p>Here, <code>zipWith</code> enforces - <em>at compile time</em> - that the two input <code>Vect</code>s
+have the same length <code>n</code> and - moreover - guarantees that the returned
+vector also has the same length:</p>
+<div><pre><code>def nums : Vect Nat 3 := .cons 0 (.cons 1 (.cons 3 .nil))
+def fs3 : Vect String 3 := .cons "fee" (.cons "fi" (.cons "fo" .nil))
+
+#eval (Vect.zipWith Prod.mk nums fs3).toList
+-- [(0, "fee"), (1, "fi"), (3, "fo")]</code></pre></div>
+<p>But if we try to zip two <code>Vect</code>s with different lengths, we get a type error
+at compile time:</p>
+<div><pre><code>def fs4 : Vect String 4 := .cons "fee" (.cons "fi" (.cons "fo" (.cons "fa" .nil)))
+
+#eval (Vect.zipWith Prod.mk nums fs4).toList
+-- Application type mismatch: The argument
+--   fs4
+-- has type
+--   Vect String 4
+-- but is expected to have type
+--   Vect ?m.7 3</code></pre></div>
+<p>These examples demonstrate Lean's <em>dependent typing</em>: types can depend on
+values. Here, the vector types appearing in function signatures depend on the
+length <code>n</code>.</p>
+<p>Hold on, you may be thinking, doesn't Rust enable the same capability with
+its const generics? We can write:</p>
+<div><pre><code>struct Vect&lt;T, const N: usize&gt; {
+    data: [T; N],
+}
+
+fn zip_with&lt;A, B, C, F, const N: usize&gt;(
+    a: Vect&lt;A, N&gt;,
+    b: Vect&lt;B, N&gt;,
+    f: F,
+) -&gt; Vect&lt;C, N&gt;
+where
+    F: FnMut(A, B) -&gt; C;
+// ... implementation here</code></pre></div>
+<p>This works - the shared <code>N</code> in <code>zip_with</code> enforces input lengths and
+preserves that length in the output. However, it also requires <code>N</code> to be
+a compile-time constant, whereas in Lean, <code>n</code> does not have to be known at
+compile time. Consider:</p>
+<div><pre><code>def makePairs (n : Nat) : Vect (Nat × Nat) n :=
+  let a := Vect.replicate n 10
+  let b := Vect.replicate n 20
+  Vect.zipWith Prod.mk a b</code></pre></div>
+<p>Note that in <code>makePairs</code>, <code>n</code> is a regular argument. It's not a compile
+time constant. We can write a program like this one:</p>
+<div><pre><code>def main (args : List String) : IO Unit := do
+  let n := args.head!.toNat!
+  IO.println (repr ((makePairs n).toList))</code></pre></div>
+<p><code>n</code> is taken from the run-time argument of the program, and yet it
+can be passed to <code>makePairs</code> to generate a <code>Vect (Nat × Nat) n</code>, etc.</p>
+<p>To further consider what dependent types are capable of in the context of our
+<code>Vect</code> type, consider this function:</p>
+<div><pre><code>-- Duplicate each element: each input cons produces two output cons cells.
+def duplicate {α : Type} {n : Nat} (xs : Vect α n) : Vect α (2 * n) :=
+  match xs with
+  | .nil =&gt; .nil
+  | .cons x rest =&gt; .cons x (.cons x (duplicate rest))</code></pre></div>
+<p>It takes each element of <code>xs</code> and emits it twice:</p>
+<div><pre><code>def ys : Vect Nat 3 := .cons 10 (.cons 20 (.cons 30 .nil))
+#eval ys.duplicate.toList
+-- [10, 10, 20, 20, 30, 30]</code></pre></div>
+<p>Note that the computed length of the returned <code>Vect</code> is <code>2 * n</code>. Doing
+arithmetic on values in types is supported! Now Lean knows that the length
+of the <code>Vect</code> returned by <code>duplicate</code> is twice the length of the input
+<code>Vect</code>:</p>
+<div><pre><code>#eval (Vect.zipWith Nat.add ys.duplicate (Vect.replicate 6 1)).toList
+-- [11, 11, 21, 21, 31, 31]</code></pre></div>
+<p>But this won't work:</p>
+<div><pre><code>#eval (Vect.zipWith Nat.add ys.duplicate (Vect.replicate 5 1)).toList
+-- Application type mismatch: The argument
+--   Vect.replicate 5 1
+-- has type
+--   Vect Nat 5
+-- but is expected to have type
+--   Vect Nat (2 * 3)</code></pre></div>
+</div>
+<div id="proving-properties-on-type-bounds">
+<h2>Proving properties on type bounds</h2>
+<p>Let's look at a more advanced example now. Suppose we want to have an inner
+layer of some library where out-of-bounds access on a <code>Vect</code> is impossible;
+not just behaving safely (by raising an error or returning <code>none</code>), but
+actually <em>impossible to represent</em>. We can write the following function to
+obtain an element from a <code>Vect</code>:</p>
+<div><pre><code>def getAt {α : Type} {n : Nat} (xs : Vect α n) (i : Nat) (h : i &lt; n) : α :=
+  match xs, i with
+  | .nil, _ =&gt; nomatch h -- No natural number is less than 0.
+  | .cons x _, 0 =&gt; x
+  | .cons _ rest, i + 1 =&gt;
+      -- A proof of i + 1 &lt; k + 1 gives i &lt; k for the recursive call.
+      getAt rest i (Nat.lt_of_succ_lt_succ h)</code></pre></div>
+<p>Here, <code>h</code> is a <em>proof</em> for the proposition that <code>i &lt; n</code>, meaning that
+the access is in-bounds. Whenever <code>getAt</code> is invoked, this proof has to
+be provided. Then, <code>getAt</code> will never perform an out-of-bounds access.
+Consider something like:</p>
+<div><pre><code>def lookupScore {n : Nat}
+    (names : Vect String n) (scores : Vect Nat n)
+    (i : Nat) : Option (String × Nat) :=
+  if h : i &lt; n then
+    some (names.getAt i h, scores.getAt i h)
+  else
+    none</code></pre></div>
+<p>Names and scores are kept in two parallel <code>Vect</code>s with the same length.
+This function then performs a single run-time check that <code>i &lt; n</code> and returns
+<code>none</code> if not. If this condition is true, <code>getAt</code> can be invoked with
+<code>h</code> as proof, and we know that <code>getAt</code> never performs an out of bounds
+access. This lets us layer our code:</p>
+<ol>
+<li>Internal parts that are safe by design (and verified by the type checker)</li>
+<li>External-facing parts that treat failure conditions explicitly (using
+<code>Option</code> or some other mechanism)</li>
+</ol>
+<p>Note that propositions and their proofs are <em>erased</em> <a href="#footnote-1" id="footnote-reference-1">[1]</a> during compilation in Lean
+- they have no run-time representation. Once the type checker is satisfied,
+these constructs have finished their jobs. The run-time check in <code>lookupScore</code>
+remains, and its presence makes it possible for the type checker to assume <code>i &lt;
+n</code> inside the <code>then</code> branch.</p>
+</div>
+<div id="case-study-lean-s-own-vector-type">
+<h2>Case study: Lean's own <code>Vector</code> type</h2>
+<p>Lean 4 already has a type like our <code>Vect</code> that's implemented more efficiently:</p>
+<div><pre><code>structure Vector (α : Type) (n : Nat) where
+  toArray : Array α
+  size_toArray : toArray.size = n</code></pre></div>
+<p>The <code>Vector</code> is an <code>Array</code>, with a proof that its size is equal to the
+type parameter <code>n</code>. In Lean, the type <code>toArray.size = n</code> is a (dependent)
+<em>proposition</em>, and whenever a <code>Vector</code> is constructed, it has to be passed
+a proof that the size of the given array is equal to <code>n</code>. For example,
+when constructed with the <code>#v[]</code> macro, this is provided automatically:</p>
+<div><pre><code>def xs : Vector Nat 3 := #v[1, 2, 3]</code></pre></div>
+<p>Which is equivalent to this, more explicit construction:</p>
+<div><pre><code>def xs : Vector Nat 3 := {
+  toArray := #[1, 2, 3]
+  size_toArray := rfl
+}</code></pre></div>
+<p>Here the internal array is initialized, and the proof is done by <code>rfl</code>, which
+is Lean's "reflexivity" proof tactic. Since <code>#[1, 2, 3]</code> has compile-time
+known size 3, the proof needs to show that <code>3 = 3</code>, which <code>rfl</code> can do.</p>
+<p><code>Vector</code> already has a <code>zipWith</code> method, so we can do:</p>
+<div><pre><code>#eval Vector.zipWith Prod.mk xs #v["a", "b", "c"]
+-- #v[(1, "a"), (2, "b"), (3, "c")]</code></pre></div>
+<p>And zipping <code>Vector</code>s of different sizes will be rejected at compile time.
+Types like <code>Vector</code> can be useful in many contexts; for example, when dealing
+with binary data they can represent buffers of fixed lengths:</p>
+<div><pre><code>def readU16BE (bytes : Vector UInt8 2) : UInt16 :=
+  let high := bytes[0].toUInt16
+  let low := bytes[1].toUInt16
+  high * 256 + low
+
+#eval readU16BE #v[0x12, 0x34] -- 4660, i.e. 0x1234
+#eval readU16BE #v[0xFF, 0xFF] -- 65535</code></pre></div>
+<p>The indexed accesses <code>bytes[0]</code> and <code>bytes[1]</code> are proven correct by Lean
+at compile-time, expanding to a <code>getElem</code> that's similar to the <code>getAt</code>
+we've defined before. Here's a sketch (though the details inside Lean are a bit
+more involved due to implementing common interfaces):</p>
+<div><pre><code>def vectorGetElem {α : Type} {n : Nat}
+    (xs : Vector α n) (i : Nat) (h : i &lt; n) : α :=
+  have arrayBound : i &lt; xs.toArray.size := by
+    rw [xs.size_toArray]
+    exact h
+  getElem xs.toArray i arrayBound</code></pre></div>
+<p>In the case of our <code>readU16BE</code> function, Lean automatically proves that
+indices 0 and 1 are within bounds of <code>Vector UInt8 2</code>, so no explicit proofs
+are required.</p>
+</div>
+<div id="advanced-case-study-matrix-dimensions">
+<h2>Advanced case study: matrix dimensions</h2>
+<p>You could plausibly claim that in the previous example, typically the binary
+protocol is known at compile time; therefore, the same functionality
+(compile-time checking of bounds) could be accomplished by languages with
+advanced generics capabilities <a href="#footnote-2" id="footnote-reference-2">[2]</a>.</p>
+<p>So let's see something much more involved and interesting. We can define a
+<code>Matrix</code> type using <code>Vector</code>, employing dependent types to represent the
+matrix dimensions:</p>
+<div><pre><code>structure Matrix (α : Type) (rows cols : Nat) where
+  data : Vector α (rows * cols)</code></pre></div>
+<p>As with <code>Vector</code> earlier, <code>rows</code> and <code>cols</code> need not be compile-time
+constants: they can come run-time user input, and Lean can still enforce
+relationships between these dimensions through the function signatures. For
+example, matrix multiplication:</p>
+<div><pre><code>def mul {rows inner cols : Nat}
+    (a : Matrix Int rows inner)
+    (b : Matrix Int inner cols) :
+    Matrix Int rows cols :=
+    -- ... implementation ...</code></pre></div>
+<p>The types encode the invariant of matrix multiplication, multiplying a
+<code>m1 x n1</code> matrix by a <code>m2 x n2</code> only works if <code>n1 == m2</code>, and the
+resulting dimensions are <code>m1 x n2</code>. Lean has a library called
+<a href="https://github.com/leanprover/hex-matrix">hex-matrix</a> that implements
+exactly this (as well as other familiar matrix operations, like transposes,
+matrix-vector products and so on). The <a href="https://github.com/eliben/code-for-blog/tree/main/2026/leandep-samples">accompanying code sample</a>
+for this post shows some examples of using it.</p>
+<p>But there's more. The <a href="https://en.wikipedia.org/wiki/Kernel_(linear_algebra)">nullspace</a> (a.k.a. "Kernel")
+of a matrix is the vector subspace of all the vectors that give 0 when
+left-multiplied by that matrix <a href="#footnote-3" id="footnote-reference-3">[3]</a>. The dimension of the nullspace (number of
+basis vectors required to span it) for a matrix <code>M</code> with <code>m</code> rows and <code>n</code>
+columns is:</p>
+<p>A Lean function to compute the basis for the nullspace of a given matrix can be
+expressed as:</p>
+<div><pre><code>def nullspace {rows cols : Nat}
+    (M : Matrix Rat rows cols) :
+    Vector (Vector Rat cols) (cols - Matrix.rowReduce_rank M)
+    -- ... implementation ...</code></pre></div>
+<p>Note that the return type is a <code>Vector</code> of <code>Vector</code>s, and its size is
+computed from the value parameter <code>cols</code> but also from the actual input
+<code>M</code>! This would be extremely challenging to accomplish in a language that
+doesn't have dependent types.</p>
+<p>This is not magic, however. The <a href="https://github.com/leanprover/hex-row-reduce">hex-row-reduce</a> library,
+where this functionality is implemented, carries a <em>proof</em> that for any
+matrix <code>M</code>, the returned <code>Vector</code> has the appropriate length.</p>
+<p>The proofs establishing these properties are erased during compilation, so they
+introduce no run-time proof processing overhead. Computing the nullspace itself
+still happens at run time.</p>
+</div>
+
+<div id="appendix-the-curry-howard-correspondence">
+<h2>Appendix: the Curry-Howard correspondence</h2>
+<p>A key insight closely related to the inner workings of Lean is the
+<a href="https://en.wikipedia.org/wiki/Curry%E2%80%93Howard_correspondence">Curry-Howard Correspondence</a>,
+also known as "propositions as types". It connects mathematical logic with
+computation in general and type checking specifically.</p>
+<p>The most basic example to think about is:</p>
+<blockquote>
+Establishing the implication <code>P → Q</code> amounts to defining a function of type
+<code>P → Q</code>: one that takes a value of type <code>P</code> and returns a value of type
+<code>Q</code>.</blockquote>
+<p>Going slightly further, the logical conjunction  is equivalent to
+a <em>product type</em> (like a structure or a tuple), while the logical disjunction
+ is equivalent to a <em>sum type</em> (like an enumeration). Here's an
+example of a logic theorem expressed and proven in Lean:</p>
+<div><pre><code>theorem and_left (P Q : Prop) : (P ∧ Q) → P :=
+  fun (h : (P ∧ Q)) =&gt; h.left</code></pre></div>
+<p>How to read this:</p>
+<ul>
+<li>The theorem named <code>and_left</code> posits that for any two propositions <code>P</code>
+and <code>Q</code>, <code>(P ∧ Q)</code> implies <code>P</code></li>
+<li>Following <code>:=</code> we provide a proof of the proposition</li>
+<li>The proof is an anonymous function that takes a value of type <code>(P ∧ Q)</code>
+(which is a product type in Lean), and returns its left element</li>
+</ul>
+<p>Since the function can be type-checked to verify its signature is correct,
+Lean considers this a proof of the theorem <code>and_left</code>.</p>
+<blockquote>
+A proof is a program, and the formula it proves is the type for the program.</blockquote>
+<p>If you've encountered the adage that in some programming languages with strong,
+static typing "if the code compiles, it's probably correct" <a href="#footnote-4" id="footnote-reference-4">[4]</a>, the idea is
+related, but taken much further. By supporting dependent types, Lean
+extends the mathematical correspondence from simple propositional logic to
+first-order logic which includes quantifiers like  and
+. For example, a trivial theorem stating that for every
+natural <code>n</code>, there exists a vector of natural numbers of length <code>n</code>:</p>
+<div><pre><code>theorem allLengths : ∀ n : Nat, Nonempty (Vector Nat n) :=
+  fun n : Nat =&gt; Nonempty.intro (Vector.replicate n 0)</code></pre></div>
+<p>Here, <code>Nonempty (Vector Nat n)</code> says that the type <code>Vector Nat n</code> has at
+least one value implementing it.</p>
+<p>The theorem is proved by providing a function / program that takes <code>n</code>,
+creates a <code>Vector</code> of length <code>n</code> by using <code>replicate</code>, and then supplies
+this vector as a witness to <code>Nonempty</code>. This function can prove the
+property for any <code>n</code>, therefore the theorem works <code>∀ n</code>.</p>
+<p>As a somewhat more advanced example of these concepts in action, look back
+at the <code>vectorGetElem</code> function shown before. It takes a proof of <code>i &lt; n</code>,
+transforms it to a proof of <code>i &lt; xs.toArray.size</code> and uses that to invoke
+<code>getElem</code>, which itself requires a proof that the index is within the array
+bounds.</p>
+<p>The Curry-Howard correspondence is a deep subject - many articles and several
+books have been written about it; Lean synthesizes decades of research, so it's
+difficult to cover in an introductory blog post. If you're interested, the
+semi-official book <em>Theorem Proving in Lean 4</em> has a chapter on
+<a href="https://leanprover.github.io/theorem_proving_in_lean4/Propositions-and-Proofs/">Propositions and Proofs</a> that
+covers this material in more depth.</p>
+<hr>
+<table id="footnote-1">
+<colgroup><col><col></colgroup>
+<tbody>
+<tr><td><a href="#footnote-reference-1">[1]</a></td><td>Proof erasure is closely related to <a href="https://eli.thegreenplace.net/2018/type-erasure-and-reification/">type erasure</a>.</td></tr>
+</tbody>
+</table>
+<table id="footnote-2">
+<colgroup><col><col></colgroup>
+<tbody>
+<tr><td><a href="#footnote-reference-2">[2]</a></td><td>E.g. in Rust:</td></tr>
+</tbody>
+</table>
+<div><pre><code>struct Buffer&lt;const N: usize&gt;([u8; N]);</code></pre></div>
+<table id="footnote-3">
+<colgroup><col><col></colgroup>
+<tbody>
+<tr><td><a href="#footnote-reference-3">[3]</a></td><td>In other words, for matrix , these are the solutions to the
+equation .</td></tr>
+</tbody>
+</table>
+<table id="footnote-4">
+<colgroup><col><col></colgroup>
+<tbody>
+<tr><td><a href="#footnote-reference-4">[4]</a></td><td>Haskell and Rust come to mind.</td></tr>
+</tbody>
+</table>
+</div>
+
+            </div>
+            
+<hr>
+<p>
+For comments, please send me
+<a href="mailto:eliben@gmail.com"><i></i> an email</a>.
+</p>        </article>
+    </section></div>
