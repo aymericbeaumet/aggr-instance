@@ -1,0 +1,71 @@
+<div id="readability-page-1" class="page"><div role="main">
+  
+  <article>
+    
+    <section>
+          <p>The <a href="https://www.haskell.org/ghc/">Glasgow Haskell compiler</a> (GHC) has become the de faco platform for experimenting with type-system features in a large, production-ready programming language. From higher-rank types and impredicativity, to linear types, there have been many changes in the way the typechecker works. GHC’s typechecker is incredibly flexible, supported by high-quality notes, with readability as a priority. Still, some parts are more complicated than they need to be, and often there’s no easy way around complexity. Some of this complexity has to do with Template Haskell, and some comes from the need to make the compiler as fast as possible. Although the optimization techniques are incredibly well-known and used by the majority of the industry-strength compilers in the wild, they can sometimes make the code harder to read. As convenient as Continuation-Passing Style is, it’s not the best when you are trying to find out what function actually deals with typechecking patterns.</p>
+<p>There’s also another important factor: GHC’s current typechecker is the result of stacking many academic papers, and it’s not so easy to see how the added type-system features interact with each other. There is no unified formalization for these rules. It’s important to know that we are only talking about the surface language of Haskell and not Core (System-FC), the intermediate language that everything is desugared into.</p>
+<p>Enter The Haskell Compiler (<a href="https://gitlab.haskell.org/Ei30metry/haskell/-/tree/wip/pat-con-check-givens?ref_type=heads">HTC</a>). HTC is a new Haskell typechecker, based on a formalism (developed by me, Simon Peyton Jones, and Richard Eisenberg) that supports the following extensions:</p>
+<ul>
+<li>ImpredicativeTypes</li>
+<li>RequiredTypeArguments</li>
+<li>ShallowSubsumption</li>
+<li>DeepSubsumption</li>
+<li>OrPatterns</li>
+<li>PatternSignatures</li>
+<li>ViewPatterns</li>
+<li>PatternSynonyms</li>
+<li>PatternSignatureBinds</li>
+<li>GADTs</li>
+<li>Existentials</li>
+<li>RankNTypes</li>
+<li>PolyKinds</li>
+<li>LambdaCase</li>
+<li>LambdaCases</li>
+<li>TypeApplication</li>
+<li>ScopedTypeVariables</li>
+<li>Modern Scoped Type variables (<a href="https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0448-type-variable-scoping.rst">proposal 448</a>)</li>
+</ul>
+<p>It’s written for readability and a one-to-one correspondence with the formalism paper. Every judgement has a corresponding function and every equation of that function has a one-to-one correspondance with the rule. Aside from a few implementation-specific details, every line corresponds to a premise.</p>
+<p>As an example, let’s have a look at the rule responsible for the typing of applications: Expr-App.
+Here is the inference rule:</p>
+<img src="https://artingh.com/images/expr-app.svg" alt="Expr-App">
+
+<p>And here is its implementation:</p>
+<div id="cb1"><pre><code>tcExpr :: Gamma -&gt; Expr -&gt; ExpType -&gt; Tc ()
+
+-- | Rule: Expr-App
+tcExpr gamma e@(TApp head' args) expType
+  = withDeriv "Expr-App" (\_ -&gt; [("G",  pretty gamma)
+                                ,("e",  pretty e)
+                                ,(":b", pretty expType)]) $ do
+  sigma &lt;- tcHeadExpr gamma head'
+  (exprs, phis) &lt;- tcInstExpr gamma sigma args expType
+  mapM_ (uncurry (tcArg gamma)) $ zip exprs phis</code></pre></div>
+<h2 id="you-should-use-htc-for-your-haskell-adventures">You should use HTC for your Haskell adventures!</h2>
+<p>HTC, just like GHC is built for researchers and programmers to play around with their ideas. Here are a few ideas at the top of my mind. I’d definitely like to try some of them out when the formalism is fully fleshed-out.</p>
+<ul>
+<li>Kindchecking of datatypes</li>
+<li>Type classes</li>
+<li>Haskell modules</li>
+<li>ML-style modules</li>
+<li>Implicit modules</li>
+<li>Module support</li>
+<li>runtime (either Strict or Lazy!)</li>
+<li>LLVM backend</li>
+<li>Linear types</li>
+<li>Ownership</li>
+<li>Row types</li>
+<li>Macros</li>
+<li>Actual repl</li>
+<li>New language server</li>
+<li>Dependent types</li>
+</ul>
+<h2 id="htcs-coolest-trick">HTC’s coolest trick</h2>
+<p>Perhaps the coolest thing about HTC is its ability to generate the derivation tree of the programs it typechecks. That’s what the <code>withDeriv</code> function is doing in the <code>Expr-App</code> examples. I’ll defintely write a follow-up post on the derivation trees, but here is the gist of it: Each typechecking equation in HTC is wrapped in <code>withDeriv</code>, which build the program’s derivation tree recursively – even when typechecking fails or an assertion failure happens. There’s also a web app written in <a href="Https://haskell-miso.org/">Miso</a>, which lets you walk through the nodes, and inspect what each instantiation variable was instantiated at that node. Here is a screenshot of what it looks like:</p>
+<img src="https://artingh.com/images/hviz-demo.jpg" alt="Hviz demo">
+
+<p>That’s it for now. Cheers!</p>
+    </section>
+  </article>
+</div></div>

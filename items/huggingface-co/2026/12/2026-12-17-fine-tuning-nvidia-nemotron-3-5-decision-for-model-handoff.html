@@ -1,0 +1,188 @@
+<div id="readability-page-1" class="page"><div> 
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/H0GgexWE8-tqMR2i2O2Lp.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/H0GgexWE8-tqMR2i2O2Lp.png" alt="thumbnail"></a></p>
+<h2>
+	<a id="highlights" href="#highlights" rel="nofollow">
+		
+	</a>
+	<span>
+		Highlights
+	</span>
+</h2>
+<p>We fine-tuned <strong>Nemotron 3.5 Decision</strong> to predict when a coding agent can hand off execution to a different model. Compared with using the capable model alone, Switchyard handoffs guided by Nemotron 3.5 Decision cut actor API spend by <strong>44.2%</strong> on Terminal-Bench 2.1 with a similar solve rate, and by <strong>39.0%</strong> on DeepSWE 1.1, with a solve rate 2.95 percentage points lower.</p>
+<ul>
+<li>On DeepSWE 1.1, at the highest threshold we tested, the efficient model handled <strong>72.9% of coding requests</strong> while accounting for just <strong>15.4% of actor API spend</strong>.</li>
+<li>A larger language model served as the teacher. It reviewed each completed trajectory and marked the first suitable handoff point, if any.</li>
+<li>We trained Nemotron 3.5 Decision to predict the teacher’s label using only the task and history available at each turn.</li>
+<li>When the readiness score exceeds a configurable threshold, <strong>Switchyard</strong> sends the next request and full conversation history to the efficient model.</li>
+</ul>
+<h2>
+	<a id="one-task-two-models" href="#one-task-two-models" rel="nofollow">
+		
+	</a>
+	<span>
+		One task, two models
+	</span>
+</h2>
+<p>For example, in Terminal-Bench 2.1’s fix-git task, a developer couldn’t find recent website edits after switching branches. The capable model located the missing commit with <code>git reflog</code>. Switchyard handed off to the efficient model, which resolved a merge conflict and restored the edits.</p>
+<p>The agent solved the task in both runs with each approach. Handoff cut average API cost from $0.22 to $0.08 per run, a <strong>65% reduction</strong>.</p>
+<p>This approach follows <a href="https://research.nvidia.com/labs/lpr/agentbaton/" rel="nofollow">AgentBaton</a> by NVIDIA Research, which found that a single, well-timed handoff from a capable model to an efficient one preserves most of the accuracy. Here we build the same kind of readiness detector on Nemotron 3.5 Decision and run it inside Switchyard.</p>
+<h2>
+	<a id="how-switchyard-hands-off-a-task" href="#how-switchyard-hands-off-a-task" rel="nofollow">
+		
+	</a>
+	<span>
+		How Switchyard hands off a task
+	</span>
+</h2>
+<p>The <a href="https://developer.nvidia.com/blog/nvidia-nemotron-3-5-decision-brings-fast-accurate-decisions-to-ai-agents/" rel="nofollow">launch post</a> introduced Switchyard’s integration with Nemotron 3.5 Decision.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/mpChOAPrnLQXq9iTUJ2eu.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/mpChOAPrnLQXq9iTUJ2eu.png" alt="Nemotron returns NOT_READY for the first three tool turns. When the capable model finds the cause of the crash at turn 4, Nemotron returns READY. Switchyard passes the full history and tools to the efficient model, which fixes the bug and runs the tests."></a></p>
+<p><strong>Figure 1. Handoff routing with Switchyard</strong></p>
+
+<p>The capable model starts each task. After each tool turn, Switchyard sends Nemotron the original task, all tool calls and results so far, and prior NOT_READY decisions. Nemotron uses this history to score two options.</p>
+<ul>
+<li><strong>NOT_READY</strong> means the capable model should keep investigating.</li>
+<li><strong>READY</strong> means the agent has resolved the main technical uncertainties and found an approach the efficient model can follow.</li>
+</ul>
+<p>When the READY probability exceeds the threshold, Switchyard routes the next request to the efficient model. The handoff is one-way, so the efficient model handles all remaining requests with the full conversation history and access to the same tools. The READY score is a threshold to tune on your own workload, not a calibrated probability of correctness.</p>
+<h2>
+	<a id="learning-from-past-runs" href="#learning-from-past-runs" rel="nofollow">
+		
+	</a>
+	<span>
+		Learning from past runs
+	</span>
+</h2>
+<p>We collected 1,727 coding trajectories across 1,338 SWE-rebench tasks, including successful and failed runs from several LLMs and agent harnesses. For each trajectory, the teacher identified the earliest turn when a smaller model could take over. We used that choice to label each tool turn.</p>
+<p>In Figure 2, for example, the teacher chose turn 9, so we labeled turns 1–8 NOT_READY and the rest READY. If no turn qualified, we labeled every turn NOT_READY.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/_Q2Y4NBkcDcTg7IZBWDsJ.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/_Q2Y4NBkcDcTg7IZBWDsJ.png" alt="The teacher reviews all 12 tool turns and selects turn 9 for handoff. Turns 1–8 receive NOT_READY and turns 9–12 receive READY. For each prediction, Nemotron sees the task and only the history through that turn."></a></p>
+<p><strong>Figure 2. Generating training examples from agent trajectories</strong></p>
+
+<p>We constructed each example as if the agent had continued with the capable model through that turn. Earlier decisions in the input were always NOT_READY. This let Nemotron 3.5 Decision learn to recognize a suitable handoff even if it missed the first opportunity.</p>
+<p>The teacher reviewed the full run, but each tool turn gave us a separate training example with only the history available at that point. For turn 8, Nemotron saw the task and the first eight turns, just as it would in a live session. We split the resulting dataset of more than 98,000 labeled decisions by task and filtered examples by context length. The final training set contained 52,260 examples, half READY and half NOT_READY. We kept the original class distributions for validation and testing.</p>
+<h2>
+	<a id="fine-tuning-the-decision-model" href="#fine-tuning-the-decision-model" rel="nofollow">
+		
+	</a>
+	<span>
+		Fine-tuning the decision model
+	</span>
+</h2>
+<p>We fine-tuned Nemotron 3.5 Decision to predict whether a coding agent was READY or NOT_READY to hand off a task. We used accuracy mode, in which the model evaluates one question at a time. Its bidirectional encoder processes the complete execution history and scores both options in a single forward pass, with support for inputs of up to <strong>128K tokens</strong>.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Field</th>
+<th>How we framed the handoff decision</th>
+</tr>
+
+		</thead><tbody><tr>
+<td><strong>State</strong></td>
+<td>The original task, tool calls and results so far, and earlier NOT_READY decisions</td>
+</tr>
+<tr>
+<td><strong>Question</strong></td>
+<td>Has the agent resolved enough uncertainty for the smaller model to take over?</td>
+</tr>
+<tr>
+<td><strong>Options</strong></td>
+<td>READY and NOT_READY</td>
+</tr>
+<tr>
+<td><strong>Training target</strong></td>
+<td>The teacher’s label for the current turn, used to compute the loss</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>We applied low-rank adaptation (LoRA) to the attention and feed-forward layers, keeping the pretrained weights and decision head frozen. We trained with rank 16, alpha 32, zero dropout, a learning rate of 1 × 10⁻⁵, and a global batch size of 32.</p>
+<p>Tuning Nemotron improved decision accuracy over the base Nemotron model. The table below shows base model and fine-tuned model performance on a validation set of 13,367 decisions. We used the same fine-tuned model for the validation results reported here and for both live coding benchmarks.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Model</th>
+<th>Accuracy</th>
+<th>Macro F1</th>
+<th>READY precision</th>
+<th>READY recall</th>
+</tr>
+
+		</thead><tbody><tr>
+<td>Base</td>
+<td>76.00%</td>
+<td>0.748</td>
+<td>86.57%</td>
+<td>74.90%</td>
+</tr>
+<tr>
+<td>Fine-tuned</td>
+<td><strong>86.95%</strong></td>
+<td><strong>0.859</strong></td>
+<td><strong>91.98%</strong></td>
+<td><strong>87.67%</strong></td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>On the validation set, fine-tuning improved agreement with the teacher by <strong>10.9 percentage points</strong>. When the teacher labeled a turn NOT_READY, the model predicted READY 14.4% of the time, down from 21.9%.</p>
+<h2>
+	<a id="evaluating-switchyards-handoff-policy-on-coding-benchmarks" href="#evaluating-switchyards-handoff-policy-on-coding-benchmarks" rel="nofollow">
+		
+	</a>
+	<span>
+		Evaluating Switchyard’s handoff policy on coding benchmarks
+	</span>
+</h2>
+<p>Both benchmarks used the same LoRA adapter, trained on an internal version of Nemotron 3.5 Decision. Its base weights differ from those in the public release. For each benchmark, we chose a different pair of capable and efficient models from the same provider and kept that pair fixed across routing strategies. We compared Switchyard’s handoff policy with plan-and-execute routing and each model alone. For each strategy, we report the percentage of tasks solved and the API cost per pass for the coding models.</p>
+<p>On Terminal-Bench 2.1, we tested the base and fine-tuned versions of Nemotron with the same handoff prompt and a READY threshold of 0.5. Fine-tuning raised Switchyard’s solve rate from 74.16% to 78.65%. On average, Switchyard solved four more tasks per pass for an additional $5.51.</p>
+<p>Across two passes, the fine-tuned policy solved an average of 70 of 89 tasks, compared with 69 for the capable model alone. Given the small number of runs, we treat that one-task difference as parity. Actor API spend per pass fell <strong>44.2%</strong>, from $51.58 to $28.79. At the same threshold, base Nemotron Decision handed off at a median of six tool turns in both passes. Fine-tuning delayed the median handoff to turns 10 and 11, giving the capable model more time to investigate the task.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/w1P0NYAhGcBsDJT8XWy-J.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/w1P0NYAhGcBsDJT8XWy-J.png" alt="Across two passes of 89 Terminal-Bench tasks, fine-tuned handoff averaged 78.65% solved (SD 3.18 percentage points) at $28.79 per pass (SD $4.01). The capable model solved 69 tasks both times, or 77.53%, at $51.58 per pass (SD $1.62). Prompt-only handoff averaged 74.16% at $23.28. In single passes, plan and execute solved 73.03% at $27.98 and the efficient model solved 69.66% at $5.80."></a></p>
+<p><strong>Figure 3. Handoff at a fixed READY threshold on Terminal-Bench 2.1</strong></p>
+
+<p>We tested five READY thresholds on the same 113 DeepSWE 1.1 tasks. Figure 4 reports the mean and standard deviation across three complete passes for each configuration.</p>
+<p>At 0.9, Switchyard solved about four more tasks per pass than at 0.8 for an extra $9.28 on average. It solved 66.08% of tasks versus 69.03% for the capable model alone and cut actor API spend by <strong>39.0%</strong>. A lower threshold can hand off the task before the capable model has resolved enough uncertainty. At 0.6, the efficient model handled 83.7% of coding requests, and the overall solve rate matched that of the efficient model alone, despite more than twice the API cost. Plan-and-execute solved fewer tasks than the efficient model alone.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/evmGvf-nO_fWs1I_zaDC-.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/evmGvf-nO_fWs1I_zaDC-.png" alt="Across three passes on 113 DeepSWE tasks, the 0.9 threshold gave the highest solve rate among the five handoff settings. Switchyard solved 66.08% of tasks at $61.69 per pass, compared with 69.03% at $101.16 for the capable model alone. At 0.8, Switchyard solved 62.24% at $52.41 per pass."></a></p>
+<p><strong>Figure 4. Handoff on DeepSWE 1.1 at five READY thresholds</strong></p>
+
+<p>Raising the READY threshold from 0.5 to 0.9 moved the median handoff from tool turn 12 to turn 20. At 0.9, the efficient model handled <strong>72.9%</strong> of coding requests but accounted for just <strong>15.4%</strong> of API costs.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/NNRnCDchbkemxVkZe8-jK.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/NNRnCDchbkemxVkZe8-jK.png" alt="Raising the READY threshold from 0.5 to 0.9 moved the median handoff from tool turn 12 to turn 20. The efficient model’s share of coding requests fell from 86.2% to 72.9%. At 0.9, the capable model handled the entire task in 15 of 339 runs."></a></p>
+<p><strong>Figure 5. Handoff timing and request distribution on DeepSWE 1.1</strong></p>
+
+<p>Switchyard calls the decision model after each tool result until handoff. Calls per run averaged 12.1 at 0.5 and 22.3 at 0.9. Each call rereads the growing history, so the model’s average input token count per run nearly tripled, from 261,000 to 733,000.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/6yYnx8fvY62zyEI8MOmdb.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/6675fe702b487c2e01abd27d/6yYnx8fvY62zyEI8MOmdb.png" alt="Raising the READY threshold from 0.5 to 0.9 increased the average number of decision model calls per run from 12.1 to 22.3. Each call reread the growing history, so the average input per run rose from 261,000 to 733,000 tokens."></a></p>
+<p><strong>Figure 6. Decision model inference workload on DeepSWE 1.1</strong></p>
+
+<h2>
+	<a id="lessons-learned-and-limitations" href="#lessons-learned-and-limitations" rel="nofollow">
+		
+	</a>
+	<span>
+		Lessons learned and limitations
+	</span>
+</h2>
+<p><strong>Handoff timing matters.</strong> After a NOT_READY prediction, Nemotron gets another chance to assess the task at the next tool turn. If it predicts READY too early, the smaller model has to finish the task on its own.</p>
+<p><strong>The teacher can be wrong.</strong> Even after reviewing a full trajectory, the teacher could only estimate whether a smaller model would have succeeded at a given turn. A model that matches every label could still hand off too early or too late.</p>
+<p><strong>The best threshold depends on the workload and model pair.</strong> Test several thresholds and choose the lowest-cost option that meets your target solve rate.</p>
+<h2>
+	<a id="whats-next" href="#whats-next" rel="nofollow">
+		
+	</a>
+	<span>
+		What’s next?
+	</span>
+</h2>
+<p>We’re exploring how reinforcement learning can help Nemotron learn when to hand off a task based on actual execution outcomes. By varying the handoff point across runs of the same task, we can measure how timing affects task success and API cost. The goal is to learn a policy that favors successful runs at lower cost.</p>
+<h2>
+	<a id="get-started" href="#get-started" rel="nofollow">
+		
+	</a>
+	<span>
+		Get started
+	</span>
+</h2>
+<ul>
+<li>Explore the <a href="https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16">NVIDIA Nemotron 3.5 Decision 8B model card</a>.</li>
+<li>Follow the <a href="https://docs.nvidia.com/nemo/automodel/recipes-e2e-examples/nemotron-3-5-decision" rel="nofollow">NVIDIA NeMo AutoModel fine-tuning recipe</a> to adapt Nemotron Decision to your own dataset.</li>
+<li>Explore <a href="https://github.com/NVIDIA-NeMo/Switchyard" rel="nofollow">NVIDIA NeMo Switchyard</a> to learn more about routing between models in coding agents.</li>
+<li>Read the <a href="https://arxiv.org/abs/2610.35959" rel="nofollow">AgentBaton paper</a> for the research behind single-handoff routing.</li>
+</ul>
+</div></div>

@@ -1,0 +1,168 @@
+<div id="readability-page-1" class="page"><div>
+      
+      <main id="main-content">
+        
+  
+    <nav aria-label="Primary">
+    <a href="https://zml.ai/">ZML - Model to Metal</a>
+    <ul>
+        <li><a href="https://zml.ai/posts/">Blog</a></li>
+        <li><a href="https://zml.ai/llmd/">LLMD</a></li>
+        <li>
+            <a href="https://github.com/zml/zml" target="_blank" rel="noopener">
+                
+                GitHub <span data-github-stars="zml/zml">3.5K</span>
+            </a>
+        </li>
+        <li>
+            <a href="https://github.com/zml/zml/tree/master/docs" target="_blank" rel="noopener">Docs</a>
+        </li>
+        <li>
+            <a href="https://discord.com/invite/puhdWt8gzZ" target="_blank" rel="noopener">Discord</a>
+        </li>
+        <li>hello@zml.ai</li>
+    </ul>
+</nav>
+
+  
+  <article>
+    <div>
+      
+        <a href="https://zml.ai/posts/" aria-label="Back to posts">
+          
+          <span>Back to posts</span>
+        </a>
+      
+
+      <header>
+        <p>Article</p>
+        
+        
+          <p>Mistral 5 NemoChonk support, native CuTe FP4 MoE across Blackwell, faster speculative decoding, multi-GPU speedups, and Hugging Face Containers.</p>
+        
+        
+          <p><span>December 17, 2026</span>
+            
+            
+              <span>inference / serving / NVIDIA / AMD / TPU / Metal / Intel</span></p>
+        
+      </header>
+
+      <div>
+        <p>We are pleased to announce the release of <code>zml/llmd 2026.12.3</code>. This release completes the transition to our native
+Zig CuTe FP4 MoE kernels across NVIDIA Blackwell (allowing us to drop FlashInfer), speeds up speculative decoding with
+the Qrita TopK kernel, brings multi-GPU speedups to Ripple and DeepSeek-V4.1, and publishes container images to
+Hugging Face Containers alongside Docker Hub.</p>
+<h2 id="hugging-face-containers">Hugging Face Containers</h2>
+<p>Starting with this release, we’ll publish every zml/llmd image to both <a href="https://hub.docker.com/r/zmlai/llmd">Docker Hub</a> and
+<a href="https://huggingface.co/containers/zml/llmd">Hugging Face Containers</a>. We’ve also uploaded previous releases,
+so you can pull the version you’re already running from either registry.</p>
+<p>To try it with NVIDIA GPUs, replace <code>zmlai/llmd:cuda</code> with <code>cr.hf.co/zml/llmd:cuda</code> in your usual <code>docker run</code>
+command. The same works for the <code>rocm</code>, <code>oneapi</code>, and <code>tpu</code> tags.</p>
+<h2 id="mistral-5-nano-and-flash">Mistral 5 Nano and Flash</h2>
+<p>This release brings support for <a href="https://mistral.ai/news/mistral-5/">Mistral 5</a>, also known as the NemoChonks.
+Mistral and NVIDIA trained the two mixture-of-experts models together. Both are available in preview.</p>
+<ul>
+<li><a href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Mistral 5 Nano</a> activates about 7 billion of its 95 billion parameters per token.</li>
+<li><a href="https://huggingface.co/mistralai/NemoChonk-Flash-422B-A24B-Preview">Mistral 5 Flash</a> activates 24 billion of its 422 billion parameters per token.</li>
+</ul>
+<p><img src="https://zml.ai/posts/llmd-2026.12.3/1-nemochonk.jpeg" alt="Mistral 5 NemoChonk">
+</p>
+<h2 id="native-cute-fp4-moe-on-blackwell-goodbye-flashinfer">Native CuTe FP4 MoE on Blackwell (Goodbye, FlashInfer)</h2>
+<p>Our Zig CuTe MoE backend now covers the full Blackwell lineup for NVFP4:</p>
+<ul>
+<li><strong>SM100 (B200) and SM103 (GB300)</strong>: NVFP4 CuTe MoE is now enabled on SM100/SM103.</li>
+<li><strong>SM120 (RTX 5090 / RTX PRO 6000)</strong>: Added native CuTe NVFP4 MoE kernels, <strong>outperforming FlashInfer CUTLASS by up to
+2.24×</strong> at low batch sizes.</li>
+<li><strong>FlashInfer removed</strong>: With full SM100/SM103/SM120 coverage in place, the FlashInfer NVFP4 MoE backend and its
+associated packing code have been removed from ZML and LLMD.</li>
+<li><strong>SM120 MXFP4 MoE</strong>: Added a CuTe MXFP4 MoE backend for SM120 supporting non-gated ReLU² activations and per-route
+RMSNorm, enabled for Ergo.</li>
+</ul>
+<h2 id="faster-speculative-decoding-with-qrita-topk">Faster speculative decoding with Qrita TopK</h2>
+<p>In DFlash speculative decoding, candidate sorting via XLA’s TopK accounted for over half of the drafter’s kernel time.
+Switching to our <code>qrita</code> TopK kernel drops drafter TopK time from <strong>3.64 ms</strong> down to <strong>0.167 ms</strong> per step.</p>
+<p>On a single NVIDIA GH200 running <code>Qwen/Qwen3.8-27B</code> with <code>z-lab/Qwen3.8-27B-DFlash2</code> (512 prompt tokens, 1,024
+completion tokens), <code>2026.12.3</code> delivers:</p>
+<ul>
+<li>On prose, up to <strong>16.0%</strong> higher aggregate decode throughput at batch size 16 and <strong>4.0%</strong> higher throughput at batch size 1.</li>
+<li>On code, up to <strong>7.1%</strong> higher aggregate decode throughput at batch size 16 and <strong>10.8%</strong> higher throughput at batch size 1.</li>
+</ul>
+<figure>
+  <figcaption>Qwen3.8-27B + DFlash2 aggregate decode throughput (prose), 1xGH200, more is better <span>(tok/s)</span></figcaption>
+  
+</figure>
+<figure>
+  <figcaption>Qwen3.8-27B + DFlash2 aggregate decode throughput (code), 1xGH200, more is better <span>(tok/s)</span></figcaption>
+  
+</figure>
+<h2 id="model-improvements">Model Improvements</h2>
+<p>As always, this release brings performance improvements.</p>
+<h2 id="faster-ergo">Faster Ergo</h2>
+<p>On Ergo, moving from the Triton MoE backend to our SM120 CuTe MXFP4 kernels cuts 16K-prompt TTFT by ~29–30% and lifts
+decode throughput by 21–50% across batch sizes 1, 8, and 32—outperforming vLLM by 8–14% in decode throughput across all
+three batch sizes:</p>
+<figure>
+  <figcaption>Ergo TTFT (16K tokens per request), less is better <span>(seconds)</span></figcaption>
+  
+</figure>
+<figure>
+  <figcaption>Ergo decode throughput, more is better <span>(tok/s)</span></figcaption>
+  
+</figure>
+<h2 id="faster-deepseek-v41">Faster DeepSeek-V4.1</h2>
+<p>The hill climb continues.</p>
+<p>Compared to <code>20261023.0</code> (the last release where we shared DeepSeek numbers), running <code>DeepSeek-V4.1-Flash</code> on NVIDIA
+GB300 with <code>--batch-size=8</code> more than doubles 8K prefill throughput (<strong>+120.5%</strong> on 2×GB300 and <strong>+132.4%</strong> on
+4×GB300):</p>
+<figure>
+  <figcaption>DeepSeek-V4.1 prefill throughput, 2xGB300 (TP2), bs=8, more is better <span>(tok/s)</span></figcaption>
+  
+</figure>
+<figure>
+  <figcaption>DeepSeek-V4.1 prefill throughput, 4xGB300 (TP4), bs=8, more is better <span>(tok/s)</span></figcaption>
+  
+</figure>
+<h2 id="fixes-and-improvements">Fixes and improvements</h2>
+<ul>
+<li><strong>Ripple</strong>: Fixed multi-GPU hidden-dimension sharding to cut collective overhead, improving both cold-start latency
+and warm decode throughput on multi-GPU setups (up to +58% decode throughput on 8× MI300X).</li>
+<li><strong>Beam, Llama, Ripple, and Ergo</strong> now use the faster sampler powered by the Qrita kernel.</li>
+<li>Fixed shared memory usage in the Gated DeltaNet chunked prefill kernel so it compiles on SM89 (RTX 4090).</li>
+<li>And more than <strong>30 bug fixes and improvements</strong>!</li>
+</ul>
+<h2 id="try-it-today">Try it today</h2>
+<p>Container images are available on both Docker Hub (<code>zmlai/llmd:&lt;backend&gt;</code>) and Hugging Face Containers
+(<code>cr.hf.co/zml/llmd:&lt;backend&gt;</code>).</p>
+<p><strong>NVIDIA</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --shm-size=256GB --gpus=all -e HF_TOKEN -it zmlai/llmd:cuda \
+    --model=hf://Qwen/Qwen3.8-27B \
+    --speculative-drafter-model=hf://z-lab/Qwen3.8-27B-DFlash2
+</code></pre></div><p><strong>AMD</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --shm-size=256GB --device=/dev/kfd --device=/dev/dri -e HF_TOKEN -it zmlai/llmd:rocm \
+    --model=hf://ricursiveAI/Ripple-65B-Preview
+</code></pre></div><p><strong>Intel</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --device=/dev/dri -e HF_TOKEN -it zmlai/llmd:oneapi \
+    --model=hf://Qwen/Qwen3.8-27B
+</code></pre></div><p><strong>Google TPU</strong></p>
+<div><pre><code data-language="bash">docker run --net=host --privileged -e HF_TOKEN -it zmlai/llmd:tpu \
+    --model=hf://Qwen/Qwen3.8-27B
+</code></pre></div><p><strong>Apple Metal</strong></p>
+<div><pre><code data-language="bash">brew install zml/zml/llmd
+llmd --model=hf://Qwen/Qwen3.8-27B-FP8 --batch-size=1
+</code></pre></div>
+      </div>
+
+      
+        
+      
+    </div>
+  </article>
+  
+    
+
+  
+
+      </main>
+      
+    </div></div>
