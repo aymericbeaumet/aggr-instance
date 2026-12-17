@@ -1,0 +1,134 @@
+<div id="readability-page-1" class="page"><section><article><header></header><div><details><summary>Contents</summary><nav id="TableOfContents"><ul><li><a href="#the-lookup-takes-only-the-sourcetoken">The lookup takes only the <code>sourceToken</code></a></li><li><a href="#permission-is-stored-on-the-source">Permission is stored on the source</a></li><li><a href="#finding-measures-sourcetoken">Finding Measure's <code>sourceToken</code></a></li><li><a href="#no-camera-indicator">No camera indicator</a></li><li><a href="#the-fix">The fix</a></li><li><a href="#disclosure">Disclosure</a></li></ul></nav></details><p>Tapping <strong>Don't Allow</strong> did not stop an app from receiving live camera frames. The PoC app sent the <code>source<wbr>Token</code> of a camera source made for Apple's Measure app, and the camera daemon used Measure's permission instead. The PoC app is sandboxed, has no special entitlements, and its own permission read <code>denied</code> the whole time.<sup id="fnref:1"><a href="#fn:1" role="doc-noteref">1</a></sup></p><figure data-step="5"><p>
+<span>
+
+
+
+
+</span><span>or step through it yourself</span></p><p><span data-now="1">The PoC app has not asked for the camera yet.</span>
+<span data-now="2">The user taps Don't Allow at the camera prompt.</span>
+<span data-now="3">The PoC app's camera permission is now denied.</span>
+<span data-now="4">The PoC app opens Measure, then returns a moment later.</span>
+<span data-now="5">The PoC app shows live camera frames. Its permission still reads denied.</span></p><figcaption><p>Illustration of the PoC app. <small>Photo by Kelly Sikkema on Unsplash.</small></p></figcaption></figure><p>Each source (<code>Fig<wbr>Capture<wbr>Source</code>) stores its owner's audit token and the owner's camera permission. The daemon resolved the <code>source<wbr>Token</code> against every app's sources and never checked that the sending app was the owner.</p><figure><div><p>The PoC app</p><p>Camera daemon<span>One source list for all apps</span></p><p><b>1</b> Asks for a new ProprietaryDefaults source (type 4)<span>This needs no camera permission. The new source gets sourceToken A.</span></p><p>278791028<i>A</i></p><p><b>2</b> Opens Measure<span>Measure gets its camera sources. Every sourceToken taken while Measure is open lies between A and B.</span></p><p><b>4</b> Tries each sourceToken between A and B</p><p>278791029</p><p><span>no frames</span></p><p>278791030</p><p><span>live frames<span>A camera source made for Measure. The answer stored on it is allowed.</span></span></p><p>278791031</p><p><span>not tried</span></p><p>278791032</p><p><span>not tried</span></p><p><b>3</b> Comes back and asks for another<span>The new source gets sourceToken B.</span></p><p>278791033<i>B</i></p></div><figcaption><p>The sourceTokens are from the recorded run below.</p></figcaption></figure><p>Apple fixed CVE-2026-86990 on 26 October 2026 in iOS and iPadOS 27.2, 26.7.2 and 18.7.11, macOS 27.2 and 26.7.2, and visionOS 27.2.</p><h2 id="the-lookup-takes-only-the-sourcetoken">The lookup takes only the <code>source<wbr>Token</code>
+<a href="#the-lookup-takes-only-the-sourcetoken" aria-label="Link to this section"></a></h2><p><code>Fig<wbr>Capture<wbr>Source<wbr>Server<wbr>Copy<wbr>Source<wbr>For<wbr>Token</code>, in Apple's private <code>CMCapture</code> framework, finds the source for a given <code>source<wbr>Token</code>. Its only caller, <code>-[Fig<wbr>Capture<wbr>Source<wbr>Configuration init<wbr>With<wbr>XPCEncoding:]</code>, decodes the <code>source<wbr>Token</code> field and passes it straight in. Here is the lookup in iPadOS 27.2 beta 3 (<code>24B5099f</code>).<sup id="fnref:2"><a href="#fn:2" role="doc-noteref">2</a></sup></p><div><table><tbody><tr><td><pre><code> 1
+ 2
+ 3
+ 4
+ 5
+ 6
+ 7
+ 8
+ 9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20
+</code></pre></td><td><pre><code data-language="c">// FigCaptureSourceServerCopySourceForToken, 24B5099f
+__int64 __fastcall FigCaptureSourceServerCopySourceForToken(int a1)
+{
+  ...                                          // lock the list
+  while ( 1 )
+  {
+    v8 = MEMORY[0x1B8120510](sSourceList, v6); // next source in the list
+    ...                                        // read its sourceToken
+    if ( *(_QWORD *)v31 )
+    {
+      v15 = MEMORY[0x1B8010FB0]();             // the source's sourceToken
+      MEMORY[0x1B8124FA0]();
+      if ( v15 == HIDWORD(v23) )               // same as the sourceToken asked for?
+        break;
+    }
+    ...
+  }
+  v16 = MEMORY[0x1B8120950](v8);               // retain and return that source
+  ...
+}</code></pre></td></tr></tbody></table></div><p>The <code>source<wbr>Token</code> is the only input. The global list <code>sSource<wbr>List</code> holds the sources of every app, Apple's included, and the function returns the first match.</p><h2 id="permission-is-stored-on-the-source">Permission is stored on the source
+<a href="#permission-is-stored-on-the-source" aria-label="Link to this section"></a></h2><p>The daemon checks the owner's camera permission with the owner's 32-byte audit token<sup id="fnref:3"><a href="#fn:3" role="doc-noteref">3</a></sup> and stores the answer on each source it hands out.</p><div><table><tbody><tr><td><pre><code> 1
+ 2
+ 3
+ 4
+ 5
+ 6
+ 7
+ 8
+ 9
+10
+11
+12
+13
+</code></pre></td><td><pre><code data-language="armasm">; __captureSourceServer_handleCopySourcesMessage_block_invoke, 24B5099f
+0x1b0485350  LDUR Q0, [X19,#0x28]       ; the asking app's audit token, the owner of these sources
+0x1b0485354  LDUR Q1, [X19,#0x38]
+...
+0x1b0485360  BL   _FigCaptureClientHasAccessToCamera
+0x1b0485364  MOV  X21, X0               ; the answer
+...
+0x1b0485378  LDR  X0, [X19,#0x20]       ; the sources handed to the app
+...
+0x1b0485380  BL   0x1B80155D0           ; next source
+...
+0x1b0485394  MOV  X1, X21
+0x1b0485398  BL   _FigVideoCaptureSourceSetClientProcessHasAccessToCamera  ; store the answer on the source
+</code></pre></td></tr></tbody></table></div><p>Activating a source hands its stored answer to the camera.</p><div><pre><code data-language="armasm">; FigCaptureSourceActivate, 24B5099f
+0x1b0434344  LDR  X0, [X21,#0xA0]       ; the source's camera device
+0x1b0434348  LDRB W1, [X21,#0x100]      ; the answer stored on the source
+0x1b043434c  BL   _BWFigVideoCaptureDeviceSetClientProcessHasAccessToCamera</code></pre></div><p>The video stream turns frames black when the stored answer is no (<code>fig<wbr>Video<wbr>Capture<wbr>Stream_blacken<wbr>Frame<wbr>If<wbr>Necessary</code>, <code>0x1b054cd1c</code>). The sending app is not checked, so the PoC app gets live frames from one of Measure's sources.</p><figure data-state="foreign"><figcaption><p>Green is the sending app, which gets the frames. Red is the app whose permission is used. Nothing compares the two.</p></figcaption></figure><h2 id="finding-measures-sourcetoken">Finding Measure's <code>source<wbr>Token</code>
+<a href="#finding-measures-sourcetoken" aria-label="Link to this section"></a></h2><p>New camera, microphone and ProprietaryDefaults sources all take their <code>source<wbr>Token</code>s from one counter that goes up by one per source.</p><p>To read the counter, an app asks for a new ProprietaryDefaults source (type 4) with <code>Fig<wbr>Capture<wbr>Source<wbr>Remote<wbr>Copy<wbr>Capture<wbr>Sources(4)</code> and reads that source's <code>source<wbr>Token</code>. This needs no camera permission.</p><p>The PoC app reads the counter, opens Measure, and reads the counter again. Measure's camera sources got <code>source<wbr>Token</code>s in between. The PoC app tries each <code>source<wbr>Token</code> in between until one gives live frames.</p><p>The PoC app writes the <code>source<wbr>Token</code> it wants into the session configuration <code>AVFoundation</code> builds.</p><p><code>AVFoundation</code> also checks the permission inside the app. <code>-[AVCapture<wbr>Device<wbr>Input init<wbr>With<wbr>Device:<wbr>error:]</code> fails a denied app with <code>AVError<wbr>Application<wbr>Is<wbr>Not<wbr>Authorized<wbr>To<wbr>Use<wbr>Device</code> (-11852).<sup id="fnref:4"><a href="#fn:4" role="doc-noteref">4</a></sup> The PoC app gets past this check in its own process.</p><p>This recorded run, on iPadOS 27.0 beta 5 (<code>24A5408d</code>), starts with Measure closed. <code>…</code> marks omitted lines.</p><div><table><tbody><tr><td><pre><code> 1
+ 2
+ 3
+ 4
+ 5
+ 6
+ 7
+ 8
+ 9
+10
+11
+</code></pre></td><td><pre><code data-language="text">CAMTOKEN COUNTER A=278791028 B=278791033 age=4.0s foreignBatch=4
+…
+CAMTOKEN DISCOVERY testing candidate index=0 token=278791029 once
+…
+CAMTOKEN DISCOVERY candidate index=0 token=278791029 result=no frames
+CAMTOKEN DISCOVERY testing candidate index=1 token=278791030 once
+CAMTOKEN --- EXACT CONTINUOUS controlled token 278791030 — camera TCC = DENIED
+CAMTOKEN rewrite sourceToken 278791035 -&gt; 278791030 (was int64)
+…
+CAMTOKEN EXACT CONTINUOUS token=278791030 frames=20 mean=81.87 max=161
+         lit=84.18% rewrites=1 observed=278791030 &lt;&lt;&lt; NON-BLACK &gt;&gt;&gt;</code></pre></td></tr></tbody></table></div><p>With its own <code>source<wbr>Token</code>, the PoC app gets black frames (<code>mean=0.00, max=0, lit=0.00%</code>), so getting past the in-app check alone gives it nothing.</p><h2 id="no-camera-indicator">No camera indicator
+<a href="#no-camera-indicator" aria-label="Link to this section"></a></h2><p>On the test iPad, the green camera indicator showed while Measure was on screen and went off when the PoC app returned, though frames kept coming.<sup id="fnref:5"><a href="#fn:5" role="doc-noteref">5</a></sup> In the recording below, from a later run on the same build (<code>24A5408d</code>), Control Center shows no camera indicator while the PoC app keeps receiving the live camera frames.</p><figure><video poster="https://dbg.re/posts/cve-2026-86990-cmcapture-camera-permission-bypass/control-center.jpg" controls="" muted="" loop="" playsinline="" preload="metadata" aria-label="Screen recording. Control Center is open over the PoC app. The PoC app's live preview keeps running and its frame count rises while its camera permission reads denied. Control Center shows no camera indicator.">
+<source src="https://dbg.re/posts/cve-2026-86990-cmcapture-camera-permission-bypass/control-center.mp4" type="video/mp4;codecs=&quot;hvc1.1.6.L93.90&quot;"><source src="https://dbg.re/posts/cve-2026-86990-cmcapture-camera-permission-bypass/control-center-h264.mp4" type="video/mp4;codecs=&quot;avc1.640032&quot;"></video><figcaption><p>Screen recording from the test iPad.</p></figcaption></figure><h2 id="the-fix">The fix
+<a href="#the-fix" aria-label="Link to this section"></a></h2><p>In the 27.2 release (<code>24B119</code>), the lookup at <code>0x1b076760c</code> also takes the sending app's audit token and returns only a source that app owns.</p><div><table><tbody><tr><td><pre><code> 1
+ 2
+ 3
+ 4
+ 5
+ 6
+ 7
+ 8
+ 9
+10
+11
+12
+13
+14
+</code></pre></td><td><pre><code data-language="c">// FigCaptureSourceServerCopySourceForToken, 24B115 RC (same logic in 24B119)
+if ( v17 == a1 )                                    // sourceToken matches
+{
+  memset(v35, 0, sizeof(v35));
+  FigCaptureSourceGetClientAuditToken(v35, v10, 0); // owner
+  v36[0] = v35[0]; v36[1] = v35[1];
+  *(_OWORD *)v34 = *a2;                             // sending app
+  *(_OWORD *)&amp;v34[16] = a2[1];
+  if ( (FigCaptureAuditTokensAreEqual(v36, v34) &amp; 1) != 0 )
+    ...                                             // same app: return the source
+  ...
+  // "&lt;&lt;&lt;&lt; FigCaptureSourceServer &gt;&gt;&gt;&gt; %s: Found matching FigCaptureSource %p for
+  //  token %d but audit token does not match!"
+}</code></pre></td></tr></tbody></table></div><p>Another app's <code>source<wbr>Token</code> now fails like one that does not exist. Betas 3 and 4 lack this check. The RC and the release have it.</p><h2 id="disclosure">Disclosure
+<a href="#disclosure" aria-label="Link to this section"></a></h2><figure><ol><li><p><time datetime="2026-08-15">2026-08-15</time><span>reported</span></p><div><p>PoC app and report</p><p>The report included the PoC app's Xcode project.</p></div></li><li><p><time datetime="2026-10-26">2026-10-26</time><span>fixed</span></p><div><p>Fixed and credited</p><div><p>Apple listed the bug under CoreMedia, with the impact “A malicious app may be able to access the camera without user permission,” in the advisories for <a href="https://support.apple.com/en-us/149230#:~:text=CVE%2D2026%2D86990">iOS 27.2</a>, <a href="https://support.apple.com/en-us/149227#:~:text=CVE%2D2026%2D86990">iOS 26.7.2</a>, <a href="https://support.apple.com/en-us/149225#:~:text=CVE%2D2026%2D86990">iOS 18.7.11</a>, <a href="https://support.apple.com/en-us/149521#:~:text=CVE%2D2026%2D86990">macOS 27.2</a>, <a href="https://support.apple.com/en-us/149522#:~:text=CVE%2D2026%2D86990">macOS 26.7.2</a> and <a href="https://support.apple.com/en-us/149526#:~:text=CVE%2D2026%2D86990">visionOS 27.2</a>.</p></div></div></li><li><p><time datetime="2026-12-10">2026-12-10</time><span>bounty</span></p><div><p>Bounty awarded</p><p>The report qualified for the Apple Security Bounty.</p><p>$20,000</p></div></li><li><p><time datetime="2026-12-15">2026-12-15</time><span>published</span></p><div><p>Disclosure</p></div></li></ol></figure><div role="doc-endnotes"><hr><ol><li id="fn:1"><p>Apple's <a href="https://developer.apple.com/documentation/avfoundation/requesting-authorization-to-capture-and-save-media">Requesting authorization to capture and save media</a> covers this permission. An app asks with <a href="https://developer.apple.com/documentation/avfoundation/avcapturedevice/requestaccess(for:completionhandler:)?language=objc"><code>request<wbr>Access<wbr>For<wbr>Media<wbr>Type:<wbr>completion<wbr>Handler:</code></a>. After <strong>Don't Allow</strong>, <a href="https://developer.apple.com/documentation/avfoundation/avcapturedevice/authorizationstatus(for:)?language=objc"><code>authorization<wbr>Status<wbr>For<wbr>Media<wbr>Type:</code></a> returns <a href="https://developer.apple.com/documentation/avfoundation/avauthorizationstatus/denied?language=objc"><code>AVAuthorization<wbr>Status<wbr>Denied</code></a>.&nbsp;<a href="#fnref:1" role="doc-backlink">↩︎</a></p></li><li id="fn:2"><p>Every address in this post comes from one of these four <code>arm64e</code> <code>CMCapture</code> images, split out of the dyld shared cache with Xcode's <code>dsc_extractor</code>.</p><div><table><thead><tr><th>Build</th><th>Release</th><th>IPSW</th></tr></thead><tbody><tr><td><code>24B5099f</code></td><td>27.2 beta 3</td><td><a href="https://updates.cdn-apple.com/2026FallSeed/00f44bfe-c2ed-4956-a577-91d6c73e12f9/iPad_Air_M2_27.2_24B5099f_Restore.ipsw">iPad14,8</a></td></tr><tr><td><code>24B5110a</code></td><td>27.2 beta 4</td><td><a href="https://updates.cdn-apple.com/2026FallSeed/fe1413d7-58e1-4bba-b63e-99d5324082e0/iPad_Air_M2_27.2_24B5110a_Restore.ipsw">iPad14,8</a></td></tr><tr><td><code>24B115</code></td><td>27.2 RC</td><td><a href="https://updates.cdn-apple.com/2026FallFCS/76b0e105-9da4-488e-801f-e09b1eb00221/iPad_Air_M2_27.2_24B115_Restore.ipsw">iPad14,8</a></td></tr><tr><td><code>24B119</code></td><td>27.2</td><td><a href="https://updates.cdn-apple.com/2026FallFCS/dcf3b441-e473-4c28-a936-99d6af8c60a2/iPhone16,2_27.2_24B119_Restore.ipsw">iPhone16,2</a></td></tr></tbody></table></div>&nbsp;<a href="#fnref:2" role="doc-backlink">↩︎</a></li><li id="fn:3"><p><a href="https://developer.apple.com/documentation/kernel/audit_token_t"><code>audit_token_t</code></a> is defined in XNU's <a href="https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/osfmk/mach/message.h#L764-L766"><code>osfmk/<wbr>mach/<wbr>message.<wbr>h</code></a> as eight <code>unsigned int</code> values.&nbsp;<a href="#fnref:3" role="doc-backlink">↩︎</a></p></li><li id="fn:4"><p>Apple documents <a href="https://developer.apple.com/documentation/avfoundation/avcapturedevice/authorizationstatus(for:)?language=objc"><code>authorization<wbr>Status<wbr>For<wbr>Media<wbr>Type:</code></a>, <a href="https://developer.apple.com/documentation/avfoundation/avcapturedeviceinput/init(device:)?language=objc"><code>init<wbr>With<wbr>Device:<wbr>error:</code></a> and <a href="https://developer.apple.com/documentation/avfoundation/averror-swift.struct/code/applicationisnotauthorizedtousedevice?language=objc"><code>AVError<wbr>Application<wbr>Is<wbr>Not<wbr>Authorized<wbr>To<wbr>Use<wbr>Device</code></a>, which is -11852 in the iOS 27.2 SDK's <code>AVError.<wbr>h</code>. In <code>AVFCapture</code> (<code>24B5099f</code>), <code>init<wbr>With<wbr>Device:<wbr>error:</code> calls <code>-[AVCapture<wbr>Device<wbr>Input _authorized<wbr>To<wbr>Use<wbr>Device<wbr>And<wbr>Request<wbr>If<wbr>Necessary:]</code>, which accepts authorized, asks when undetermined, and refuses the rest.&nbsp;<a href="#fnref:4" role="doc-backlink">↩︎</a></p></li><li id="fn:5"><p>Apple's <a href="https://support.apple.com/guide/ipad/control-access-to-hardware-features-ipade3312ebe/ipados">iPad User Guide</a> says a green indicator appears whenever an app uses the camera, and the top of Control Center shows when an app has recently used it.&nbsp;<a href="#fnref:5" role="doc-backlink">↩︎</a></p></li></ol></div></div></article></section></div>
