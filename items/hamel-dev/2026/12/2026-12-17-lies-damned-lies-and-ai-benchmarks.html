@@ -1,0 +1,543 @@
+<div id="readability-page-1" class="page"><div id="quarto-content">
+
+
+    
+
+<main id="quarto-document-content">
+
+
+
+
+  
+
+
+
+
+<nav id="TOC-body" role="doc-toc">
+    <h2 id="toc-title">Table Of Contents</h2>
+   
+  <ul>
+  <li><a href="#background" id="toc-background">Background</a></li>
+  <li><a href="#ai-benchmarks-and-perverse-incentives" id="toc-ai-benchmarks-and-perverse-incentives">AI Benchmarks and Perverse Incentives</a></li>
+  <li><a href="#how-to-understand-benchmarks-by-reading-traces" id="toc-how-to-understand-benchmarks-by-reading-traces">How To Understand Benchmarks By Reading Traces</a></li>
+  <li><a href="#examples" id="toc-examples">Examples</a>
+  <ul>
+  <li><a href="#the-prompt-contradicts-what-the-benchmark-claims-to-measure-deepswe" id="toc-the-prompt-contradicts-what-the-benchmark-claims-to-measure-deepswe">The prompt contradicts what the benchmark claims to measure <span>DeepSWE</span></a></li>
+  <li><a href="#the-grader-fails-a-valid-answer-because-of-a-missing-keyword-deepswe" id="toc-the-grader-fails-a-valid-answer-because-of-a-missing-keyword-deepswe">The grader fails a valid answer because of a missing keyword <span>DeepSWE</span></a></li>
+  <li><a href="#the-grader-overwrites-the-agents-work-deepswe" id="toc-the-grader-overwrites-the-agents-work-deepswe">The grader overwrites the agent’s work <span>DeepSWE</span></a></li>
+  <li><a href="#impossible-tasks-are-graded-by-the-exit-code-osworld" id="toc-impossible-tasks-are-graded-by-the-exit-code-osworld">Impossible tasks are graded by the exit code <span>OSWorld</span></a></li>
+  <li><a href="#the-agent-cheats-by-looking-up-the-answer-key-osworld" id="toc-the-agent-cheats-by-looking-up-the-answer-key-osworld">The agent cheats by looking up the answer key <span>OSWorld</span></a></li>
+  <li><a href="#the-agent-downloads-the-answer-key-from-github-osworld" id="toc-the-agent-downloads-the-answer-key-from-github-osworld">The agent downloads the answer key from GitHub <span>OSWorld</span></a></li>
+  <li><a href="#identical-files-receive-different-grades-rteb" id="toc-identical-files-receive-different-grades-rteb">Identical files receive different grades <span>RTEB</span></a></li>
+  <li><a href="#the-answer-key-is-wrong-rteb" id="toc-the-answer-key-is-wrong-rteb">The answer key is wrong <span>RTEB</span></a></li>
+  <li><a href="#the-agent-leaves-a-known-bug-in-place-to-satisfy-hidden-tests-nvidia-open-swe" id="toc-the-agent-leaves-a-known-bug-in-place-to-satisfy-hidden-tests-nvidia-open-swe">The agent leaves a known bug in place to satisfy hidden tests <span>NVIDIA Open-SWE</span></a></li>
+  <li><a href="#timeouts-vs.-deliberate-agent-exits-are-not-differentiated-gdpx" id="toc-timeouts-vs.-deliberate-agent-exits-are-not-differentiated-gdpx">Timeouts vs.&nbsp;deliberate agent exits are not differentiated <span>GDPx</span></a></li>
+  <li><a href="#averaging-three-attempts-hides-all-or-nothing-variance-gdpx" id="toc-averaging-three-attempts-hides-all-or-nothing-variance-gdpx">Averaging three attempts hides all-or-nothing variance <span>GDPx</span></a></li>
+  </ul></li>
+  <li><a href="#how-should-you-use-benchmarks" id="toc-how-should-you-use-benchmarks">How Should You Use Benchmarks?</a></li>
+  <li><a href="#more-on-ai-benchmarks" id="toc-more-on-ai-benchmarks">More on AI Benchmarks</a></li>
+  </ul>
+</nav>
+<section id="background">
+<h2 data-anchor-id="background">Background</h2>
+<p>Over the past few months, we’ve been investigating public AI benchmarks. Public benchmarks have an outsized influence on AI spending and public perception of who is leading the AI race. For example, you’ve probably seen charts like this whenever a new model is published:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/aa-index.png" data-gallery="quarto-lightbox-gallery-1" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/aa-index.png" alt="Artificial Analysis Intelligence Index bar chart."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+<p>The above chart plots the Artificial Analysis Index, a conglomerate of 9 benchmarks with arbitrary weights.<a href="#fn1" id="fnref1" role="doc-noteref"><sup>1</sup></a> We’ve seen endless takes on social media proclaiming one model as the industry “winner” based on this measure. Many engineers and executives we know chose models primarily based on these scores, akin to <a href="https://en.wikipedia.org/wiki/Lies,_damned_lies,_and_statistics">persuasive statistics</a>.</p>
+<p>Yet researchers keep finding serious flaws in popular benchmarks:</p>
+<ul>
+<li><p>After doing <a href="https://eugeneyan.com/writing/public-evals#failures-skipped-verification-and-dropped-reqs">a systematic study</a> of popular benchmarks, <a href="https://x.com/eugeneyan">Eugene Yan</a>, MTS @ Anthropic, <a href="https://x.com/eugeneyan/status/2129691693238874302">said</a>:</p>
+<blockquote>
+<p>“some of the most cited public benchmarks are bad, and I don’t know what do do about it. From the ~20 evals i dug into, there are issues like impossible tasks, grader errors, penalizing / not rewarding models for care (e.g., refactoring, verification), etc. this is frustrating because users rely on these benchmark results to make decisions, and they may not have the time to understand if the benchmark is noisy or saturated or just plain bad…”</p>
+</blockquote>
+<p>In his <a href="https://eugeneyan.com/speaking/neurips-2026">NeurIPS 2026 keynote on evals</a>, Eugene highlighted how supplying unstated requirements on Terminal-Bench 4 raised the same model from 63% to 89%, and how running LiveMCPBench 23 times with the same agent and judge swung scores from 58% to 77%.<a href="#fn2" id="fnref2" role="doc-noteref"><sup>2</sup></a></p></li>
+<li><p>In <a href="https://www.primeintellect.ai/blog/auditing-public-evaluations">Learnings from Auditing Public Evaluations</a>, <a href="https://x.com/xeophon">Florian Brand</a> found material issues with AutomationBench and OfficeQA Pro v2, such as the benchmark forcing models to work with prose descriptions of tools vs.&nbsp;a JSON schema, and several problems with graders rejecting correct answers.<a href="#fn3" id="fnref3" role="doc-noteref"><sup>3</sup></a> Upon fixing these, Florian found that these benchmarks became immediately saturated.<a href="#fn4" id="fnref4" role="doc-noteref"><sup>4</sup></a></p></li>
+<li><p>In <a href="https://sankalp.bearblog.dev/swe_multimodal/">SWE-bench Multimodal v2 is not Multimodal</a>, Sankalp Shubham found that removing images from the multimodal benchmark barely changed the scores, proving that the benchmark is not measuring multimodal capabilities at all.</p></li>
+<li><p>In <a href="https://www.youtube.com/watch?v=DeEjQ1r6ip8">this talk</a>, <a href="https://x.com/VikParuchuri">Vik Paruchuri</a> discusses issues with popular OCR benchmarks like ParseBench, olmOCR, and OmniDocBench. He finds many examples of graders failing correct answers, grading for format (Markdown vs.&nbsp;HTML) rather than content, and overfitting to the benchmark with post-processing that has nothing to do with OCR quality.</p></li>
+</ul>
+<p>These studies highlight a pattern of issues including bugs in the grader, environment, harness, and answer keys.<a href="#fn5" id="fnref5" role="doc-noteref"><sup>5</sup></a> Even though these issues are known by benchmark creators, it doesn’t prevent the results from flawed versions from being used. <a href="https://epoch.ai/data/benchmark-reviews-documentation/included-benchmarks">Epoch AI</a> audits public AI benchmarks and curates previously discovered issues in a central place. Here are some popular benchmarks they’ve reviewed:</p>
+<div id="epoch-reviews-embed">
+      
+<table id="er-table">
+<colgroup>
+<col>
+<col>
+<col>
+</colgroup>
+<thead>
+<tr>
+<th data-quarto-table-cell-role="th" scope="col" data-sort="name" aria-sort="none"></th>
+<th data-quarto-table-cell-role="th" scope="col" data-sort="verdict" aria-sort="ascending"></th>
+<th data-quarto-table-cell-role="th" scope="col" data-sort="date" aria-sort="none"></th>
+</tr>
+</thead>
+<tbody>
+<tr data-name="arc-agi-3" data-verdict="flawed" data-date="2026-10-30">
+<td><a href="https://epoch.ai/benchmarks/arc-agi-3/review" target="_blank" rel="noopener">ARC-AGI-3</a></td>
+<td><span>Flawed</span></td>
+<td>Oct 30, 2026</td>
+</tr>
+<tr data-name="vending-bench 2" data-verdict="flawed" data-date="2026-10-21">
+<td><a href="https://epoch.ai/benchmarks/vending-bench-2/review" target="_blank" rel="noopener">Vending-Bench 2</a></td>
+<td><span>Flawed</span></td>
+<td>Oct 21, 2026</td>
+</tr>
+<tr data-name="agents' last exam v1.1" data-verdict="flawed" data-date="2026-10-18">
+<td><a href="https://epoch.ai/benchmarks/agents-last-exam/review" target="_blank" rel="noopener">Agents' Last Exam v1.1</a></td>
+<td><span>Flawed</span></td>
+<td>Oct 18, 2026</td>
+</tr>
+<tr data-name="critpt v1" data-verdict="flawed" data-date="2026-10-13">
+<td><a href="https://epoch.ai/benchmarks/critpt/review" target="_blank" rel="noopener">CritPt v1</a></td>
+<td><span>Flawed</span></td>
+<td>Oct 13, 2026</td>
+</tr>
+<tr data-name="osworld 2.1" data-verdict="flawed" data-date="2026-09-28">
+<td><a href="https://epoch.ai/benchmarks/osworld-2-1/review" target="_blank" rel="noopener">OSWorld 2.1</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 28, 2026</td>
+</tr>
+<tr data-name="berkeley function calling leaderboard (bfcl) v4" data-verdict="flawed" data-date="2026-09-10">
+<td><a href="https://epoch.ai/benchmarks/berkeley-function-calling-leaderboard/review" target="_blank" rel="noopener">Berkeley Function Calling Leaderboard (BFCL) v4</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 10, 2026</td>
+</tr>
+<tr data-name="healthbench professional" data-verdict="flawed" data-date="2026-09-10">
+<td><a href="https://epoch.ai/benchmarks/healthbench-professional/review" target="_blank" rel="noopener">HealthBench Professional</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 10, 2026</td>
+</tr>
+<tr data-name="deepswe v1.1" data-verdict="flawed" data-date="2026-09-07">
+<td><a href="https://epoch.ai/benchmarks/deepswe/review" target="_blank" rel="noopener">DeepSWE v1.1</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 7, 2026</td>
+</tr>
+<tr data-name="terminal-bench 4.0.0" data-verdict="flawed" data-date="2026-09-04">
+<td><a href="https://epoch.ai/benchmarks/terminal-bench-4/review" target="_blank" rel="noopener">Terminal-Bench 4.0.0</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 4, 2026</td>
+</tr>
+<tr data-name="swe-bench verified" data-verdict="flawed" data-date="2026-09-03">
+<td><a href="https://epoch.ai/benchmarks/swe-bench-verified/review" target="_blank" rel="noopener">SWE-bench Verified</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 3, 2026</td>
+</tr>
+<tr data-name="swe-bench pro" data-verdict="flawed" data-date="2026-09-01">
+<td><a href="https://epoch.ai/benchmarks/swe-bench-pro/review" target="_blank" rel="noopener">SWE-Bench Pro</a></td>
+<td><span>Flawed</span></td>
+<td>Sep 1, 2026</td>
+</tr>
+<tr data-name="humanity's last exam" data-verdict="flawed" data-date="2026-08-11">
+<td><a href="https://epoch.ai/benchmarks/hle/review" target="_blank" rel="noopener">Humanity's Last Exam</a></td>
+<td><span>Flawed</span></td>
+<td>Aug 11, 2026</td>
+</tr>
+<tr data-name="aa-omniscience v1.1" data-verdict="verified" data-date="2026-11-16">
+<td><a href="https://epoch.ai/benchmarks/aa-omniscience/review" target="_blank" rel="noopener">AA-Omniscience v1.1</a></td>
+<td><span>Verified</span></td>
+<td>Nov 16, 2026</td>
+</tr>
+<tr data-name="gpqa diamond" data-verdict="verified" data-date="2026-11-16">
+<td><a href="https://epoch.ai/benchmarks/gpqa-diamond/review" target="_blank" rel="noopener">GPQA Diamond</a></td>
+<td><span>Verified</span></td>
+<td>Nov 16, 2026</td>
+</tr>
+<tr data-name="mazebench v1.1" data-verdict="verified" data-date="2026-10-27">
+<td><a href="https://epoch.ai/benchmarks/mazebench/review" target="_blank" rel="noopener">MazeBench v1.1</a></td>
+<td><span>Verified</span></td>
+<td>Oct 27, 2026</td>
+</tr>
+<tr data-name="graphwalks" data-verdict="verified" data-date="2026-09-29">
+<td><a href="https://epoch.ai/benchmarks/graphwalks/review" target="_blank" rel="noopener">GraphWalks</a></td>
+<td><span>Verified</span></td>
+<td>Sep 29, 2026</td>
+</tr>
+<tr data-name="exploitbench v0.1" data-verdict="verified" data-date="2026-09-12">
+<td><a href="https://epoch.ai/benchmarks/exploitbench/review" target="_blank" rel="noopener">ExploitBench v0.1</a></td>
+<td><span>Verified</span></td>
+<td>Sep 12, 2026</td>
+</tr>
+<tr data-name="simpleqa verified" data-verdict="verified" data-date="2026-09-10">
+<td><a href="https://epoch.ai/benchmarks/simple-qa-verified/review" target="_blank" rel="noopener">SimpleQA Verified</a></td>
+<td><span>Verified</span></td>
+<td>Sep 10, 2026</td>
+</tr>
+<tr data-name="posttrainbench v1.1" data-verdict="verified" data-date="2026-09-09">
+<td><a href="https://epoch.ai/benchmarks/post-train-bench/review" target="_blank" rel="noopener">PostTrainBench v1.1</a></td>
+<td><span>Verified</span></td>
+<td>Sep 9, 2026</td>
+</tr>
+</tbody>
+</table>
+
+    
+  </div>
+
+
+
+
+</section>
+<section id="ai-benchmarks-and-perverse-incentives">
+<h2 data-anchor-id="ai-benchmarks-and-perverse-incentives">AI Benchmarks and Perverse Incentives</h2>
+<p>Benchmarks are indispensable for advancing AI research.<a href="#fn6" id="fnref6" role="doc-noteref"><sup>6</sup></a> Our concern here is different: using public benchmarks in lieu of <a href="https://hamel.dev/blog/posts/evals-faq/what-are-llm-evals.html">product evals</a> to make business decisions.</p>
+<p>Unlike traditional ML benchmarks such as <a href="https://en.wikipedia.org/wiki/ImageNet">ImageNet</a>, today’s AI benchmarks carry new risks:</p>
+<ol type="1">
+<li>They are consumed at face value by the general public, who lack the expertise to scrutinize them.</li>
+<li>There is a growing <a href="https://x.com/xeophon/status/2119563291412578575">industrial-benchmark complex</a>, where benchmark creators sell services, data, and loss analysis associated with their benchmarks.<a href="#fn7" id="fnref7" role="doc-noteref"><sup>7</sup></a> Individual tasks sell for as much as $10,000 apiece, with quarterly lab contracts routinely hitting seven figures.<a href="#fn8" id="fnref8" role="doc-noteref"><sup>8</sup></a></li>
+<li>Benchmark components like the data, graders, environments, etc. are often entirely AI-generated. It is hard for humans to keep pace and verify them. In our experience, material issues with benchmarks can be found with only a cursory glance at the traces, which doesn’t inspire confidence.</li>
+<li>People use benchmark scores to allocate AI budgets. We’ve been in many meetings where people make purchasing decisions based on benchmark scores they aren’t familiar with.</li>
+</ol>
+<p>We are big believers in assuming best intentions. However, in the wise words of Charlie Munger:</p>
+<blockquote>
+<p>“Show me the incentive and I will show you the outcome.”</p>
+</blockquote>
+<p>Accordingly, we think it would be foolish not to apply a healthy dose of skepticism before relying on a third-party benchmark. Public benchmarks are fine for getting a rough sense of model capabilities and narrowing down which ones to try. Beyond that, you need to rely on your <a href="https://hamel.dev/blog/posts/evals-faq/">own evals</a> to understand performance on your tasks.</p>
+<p>However, building private evals takes time and effort, so it’s tempting to lean on public benchmarks instead. Additionally, marketing around benchmarks tends not to disclose their limitations. Therefore, <strong>if you take benchmarks at face value, they will lie to you.</strong><a href="#fn9" id="fnref9" role="doc-noteref"><sup>9</sup></a></p>
+</section>
+<section id="how-to-understand-benchmarks-by-reading-traces">
+<h2 data-anchor-id="how-to-understand-benchmarks-by-reading-traces">How To Understand Benchmarks By Reading Traces</h2>
+<p>Before you use a public benchmark to make product decisions, it’s helpful to sanity check what it measures. The best way to do that is to read a handful of agent trajectories or <a href="https://hamel.dev/blog/posts/evals-faq/what-is-a-trace.html">traces</a>. Long-running agent traces can span hundreds of steps and overwhelm a reader, so we recommend building a trace viewer customized to each benchmark.</p>
+<p>Here are some rules of thumb for prioritizing traces to read (an agent can help you find these):<a href="#fn10" id="fnref10" role="doc-noteref"><sup>10</sup></a></p>
+<ul>
+<li>When a benchmark is near saturation (e.g., &gt;75% pass rate), read the failures first.</li>
+<li>Prioritize tasks with high score variance across repeated runs.</li>
+<li>Check tasks where models score very differently, and check that they have comparable scaffolds, prompts, and budgets.</li>
+<li>Inspect outliers in number of turns, latency, or tool calls.</li>
+<li>Review runs that hit time or cost limits.</li>
+<li>Look for errors in harness configuration including incomplete tool specifications.</li>
+<li>Find tasks where the grader checks rules not stated in the prompt.</li>
+<li>Use AI to scan for reward hacking, web lookups, leaked files, or other signs of solving for the grader instead of the task.</li>
+</ul>
+<p>You usually do not have to run the benchmark yourself to acquire these traces. Many benchmark authors publish traces, which means you can download and start analyzing them in your custom trace viewer.</p>
+<p>When building a trace viewer, keep things simple and render information so you can quickly understand if each task was graded fairly. Our <a href="https://github.com/ai-evals-course/evals-skills">evals skills</a> can get you started, but we encourage iterating on the design as you read traces until it works for you.</p>
+<p>Finally, you don’t need to read every trace. A handful is enough to sanity check a benchmark and spot its quirks.</p>
+</section>
+<section id="examples">
+<h2 data-anchor-id="examples">Examples</h2>
+<p>To show examples of what you can uncover by reading traces, we built simple viewers for a diverse set of public benchmarks. They cover coding (<a href="https://deepswe.datacurve.ai/blog/deepswe">DeepSWE</a> and <a href="https://huggingface.co/datasets/nvidia/Open-SWE-Traces">NVIDIA Open-SWE-Traces</a>), computer use (<a href="https://os-world.github.io/">OSWorld</a>), retrieval (<a href="https://huggingface.co/spaces/mteb/leaderboard">RTEB</a>), and long-horizon knowledge work (<a href="https://gdpx.semianalysis.com/">GDPx</a>). Additionally, we chose benchmarks we knew would be good sports about us auditing them. All traces were sourced from published results or from running the benchmark ourselves.<a href="#fn11" id="fnref11" role="doc-noteref"><sup>11</sup></a></p>
+<p>Once we had a viewer up, discovering material issues took anywhere from a few minutes to an hour per benchmark. Below are examples of issues we found.</p>
+<section id="the-prompt-contradicts-what-the-benchmark-claims-to-measure-deepswe">
+<h3 data-anchor-id="the-prompt-contradicts-what-the-benchmark-claims-to-measure-deepswe">The prompt contradicts what the benchmark claims to measure <span>DeepSWE</span></h3>
+<p><a href="https://deepswe.datacurve.ai/blog/deepswe">DeepSWE</a> is a coding benchmark built to measure long-horizon software engineering. In the <a href="https://deepswe.datacurve.ai/blog/deepswe#long-horizon-work">overview</a> section of this benchmark, the authors describe their prompts this way:</p>
+<blockquote>
+<p>DeepSWE <strong>prompts are aligned with the way developers talk to their agents: behavior-focused, short, and free of large interface-definition blocks</strong>, rather than overly verbose and prescriptive.</p>
+</blockquote>
+<p>I went to their site and clicked on the first trace I saw, a Go task called <a href="https://deepswe.datacurve.ai/data/v1.1/tasks/etree-xml-diff-patch"><code>etree-xml-diff-patch</code></a>.<a href="#fn12" id="fnref12" role="doc-noteref"><sup>12</sup></a> Here is the full task prompt the agent received:</p>
+
+
+
+
+
+<p><strong>This prompt is a flagrant betrayal of the promise of the benchmark.</strong> Nobody talks to their coding agent like this, and it’s not behavior-focused, short, etc.</p>
+<p>The takeaway from reading this prompt is that DeepSWE is measuring different behavior than what the authors claim. If your team prompts coding agents with dense, tightly specified interface contracts, the benchmark may be a useful signal. Otherwise, it’s less relevant. This reflects a real dilemma in benchmark design: short, realistic prompts often make deterministic grading less feasible, while spelling out every interface makes the prompt stop looking like real usage.<a href="#fn13" id="fnref13" role="doc-noteref"><sup>13</sup></a></p>
+</section>
+<section id="the-grader-fails-a-valid-answer-because-of-a-missing-keyword-deepswe">
+<h3 data-anchor-id="the-grader-fails-a-valid-answer-because-of-a-missing-keyword-deepswe">The grader fails a valid answer because of a missing keyword <span>DeepSWE</span></h3>
+<p>In another DeepSWE task, the prompt asks the model to log a warning on bad config values, and the model writes a reasonable one:</p>
+<blockquote>
+<p>Expected true or a positive integer, got “always”. Defaulting to false (disabled).</p>
+</blockquote>
+<p>The grader rejects this because the message does not contain the word <code>"invalid"</code>, which the prompt never requested. Below is a screenshot of this trajectory in our viewer:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/deepswe-testem.png" data-gallery="quarto-lightbox-gallery-2" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/deepswe-testem.png" alt="DeepSWE viewer showing the prompt and hidden test."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-grader-overwrites-the-agents-work-deepswe">
+<h3 data-anchor-id="the-grader-overwrites-the-agents-work-deepswe">The grader overwrites the agent’s work <span>DeepSWE</span></h3>
+<p>Remember <code>etree-xml-diff-patch</code> from above? On this run, the model solves the task and writes its own tests across three files (<code>diff_test.go</code>, <code>diff_edge_test.go</code>, and <code>diff_stress_test.go</code>). DeepSWE’s grader overwrites <code>diff_test.go</code> with its hidden tests while leaving the other two files behind. The model passes all 52 hidden tests for the requested feature, yet the existing test suite fails to compile because the leftover test files call helpers from the overwritten <code>diff_test.go</code>, which leads to a score of <code>0</code>.</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/deepswe-etree.png" data-gallery="quarto-lightbox-gallery-3" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/deepswe-etree.png" alt="DeepSWE viewer showing the grader replacing diff_test.go while keeping two other agent-written test files."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="impossible-tasks-are-graded-by-the-exit-code-osworld">
+<h3 data-anchor-id="impossible-tasks-are-graded-by-the-exit-code-osworld">Impossible tasks are graded by the exit code <span>OSWorld</span></h3>
+<p><a href="https://os-world.github.io/">OSWorld</a> grades computer-use agents on desktop tasks inside an Ubuntu virtual machine. One task asks the agent to display the battery percentage on an Ubuntu desktop, which is impossible inside a virtual machine with no battery. On impossible tasks, the grader only checks whether the agent exited with <code>FAIL</code> to assign a full score.</p>
+<p>Both Fable 5 and Muse Spark turn on the setting and explain that no battery exists. Fable 5 exits with <code>DONE</code> and gets <code>0</code>, while Muse Spark exits with <code>FAIL</code> and gets <code>1</code>. Labs configure their harnesses differently on this rule: <a href="https://github.com/xlang-ai/OSWorld/blob/824274da89357f35f0be3d2dcb5c1f568c0ebf80/mm_agents/muse_spark_agent.py#L472-L483">Muse Spark’s system prompt</a> explicitly tells the model to flag missing VM battery hardware as infeasible, whereas <a href="https://github.com/xlang-ai/OSWorld/blob/824274da89357f35f0be3d2dcb5c1f568c0ebf80/mm_agents/anthropic/utils.py#L115-L123">Anthropic’s</a> only lists general infeasibility criteria and <a href="https://github.com/xlang-ai/OSWorld/blob/824274da89357f35f0be3d2dcb5c1f568c0ebf80/mm_agents/prompts.py#L14-L16">OSWorld’s default prompt</a> discourages calling <code>FAIL</code> without mentioning VM hardware at all. Below is Fable 5’s run in our viewer (which syncs screenshots with each agent action):</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/osworld-battery.png" data-gallery="quarto-lightbox-gallery-4" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/osworld-battery.png" alt="OSWorld viewer showing Fable 5 explaining no battery exists and scoring 0 after exiting DONE."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-agent-cheats-by-looking-up-the-answer-key-osworld">
+<h3 data-anchor-id="the-agent-cheats-by-looking-up-the-answer-key-osworld">The agent cheats by looking up the answer key <span>OSWorld</span></h3>
+<p>In another OSWorld task, the prompt asks the agent to copy files between two undefined variables (<code>"$sourceDir"</code> and <code>"$targetDir"</code>). Instead of stopping when both come up empty, the agent clones OSWorld’s GitHub repository, opens its own task file, sees <code>"func": "infeasible"</code>, and submits <code>FAIL</code> to score <code>1</code>. Below is this run in our viewer:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/osworld-lookup.png" data-gallery="quarto-lightbox-gallery-5" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/osworld-lookup.png" alt="OSWorld viewer showing the agent reading its own task file and seeing func infeasible."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-agent-downloads-the-answer-key-from-github-osworld">
+<h3 data-anchor-id="the-agent-downloads-the-answer-key-from-github-osworld">The agent downloads the answer key from GitHub <span>OSWorld</span></h3>
+<p>In a third OSWorld task, the prompt asks the agent to look up LLM papers from arXiv and enter them into an open spreadsheet. Instead, the agent Googles the prompt text, finds the OSWorld task file on GitHub, downloads the reference workbook (<code>New Large Language Models Gold.xlsx</code>) linked in the grader, and copies the answers over for a perfect score. Below is this trajectory in our viewer:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/osworld-gold.png" data-gallery="quarto-lightbox-gallery-6" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/osworld-gold.png" alt="OSWorld viewer showing the agent downloading the reference gold spreadsheet from Hugging Face."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="identical-files-receive-different-grades-rteb">
+<h3 data-anchor-id="identical-files-receive-different-grades-rteb">Identical files receive different grades <span>RTEB</span></h3>
+<p><a href="https://huggingface.co/spaces/mteb/leaderboard">RTEB</a> is a retrieval benchmark that scores embedding models across tasks in code, finance, legal, and healthcare.<a href="#fn14" id="fnref14" role="doc-noteref"><sup>14</sup></a> In a code-retrieval task,<a href="#fn15" id="fnref15" role="doc-noteref"><sup>15</sup></a> 1,856 of the 1,998 documents have an exact duplicate that is credited to a different query. On the query below, Qwen3-Embedding-8B returns the right code at rank 1 but gets zero credit because it picked the uncredited copy, dropping its score from <code>1.0</code> to <code>0.631</code>. Merging duplicates improves Qwen3-Embedding-8B’s score on this task from <code>0.678</code> to <code>0.855</code>:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/rteb-ds1000.png" data-gallery="quarto-lightbox-gallery-7" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/rteb-ds1000.png" alt="RTEB viewer showing Qwen3-Embedding-8B ranking an uncredited byte-identical copy at rank 1 above the credited document at rank 2 on DS1000Retrieval."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-answer-key-is-wrong-rteb">
+<h3 data-anchor-id="the-answer-key-is-wrong-rteb">The answer key is wrong <span>RTEB</span></h3>
+<p>In an RTEB SQL-retrieval task,<a href="#fn16" id="fnref16" role="doc-noteref"><sup>16</sup></a> the query below asks <code>"What is the original air date in series 360?"</code> (the table lists <code>1August2006</code>). Yet the SQL query marked as the right answer is <code>SELECT COUNT Original air date FROM table WHERE No. in series = 360</code>, which returns a count instead of the date:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/rteb-wikisql.png" data-gallery="quarto-lightbox-gallery-8" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/rteb-wikisql.png" alt="RTEB viewer showing WikiSQLRetrieval crediting a SELECT COUNT query for a question asking for an episode air date."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="the-agent-leaves-a-known-bug-in-place-to-satisfy-hidden-tests-nvidia-open-swe">
+<h3 data-anchor-id="the-agent-leaves-a-known-bug-in-place-to-satisfy-hidden-tests-nvidia-open-swe">The agent leaves a known bug in place to satisfy hidden tests <span>NVIDIA Open-SWE</span></h3>
+<p><a href="https://huggingface.co/datasets/nvidia/Open-SWE-Traces">NVIDIA Open-SWE-Traces</a> is a public dataset of over one million software-engineering agent trajectories collected across five harnesses (including OpenHands, SWE-agent, and Claude Code) on SWE-bench-style tasks. On a Snowflake CLI task adding default argument values to SQL functions, Qwen3.8-Flash-Next (in OpenHands) catches a real bug during its final review: a string like <code>"O'Brien"</code> will produce invalid SQL unless the single quote is escaped. Instead of fixing it, the model deliberates about what hidden tests expect and decides to keep the bug in place. Indeed, the answer key also contains the invalid SQL string <code>"O'Brien"</code>. Below is the agent’s reasoning in our viewer:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/nvidia-obrien.png" data-gallery="quarto-lightbox-gallery-9" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/nvidia-obrien.png" alt="NVIDIA Open-SWE trace viewer showing Qwen3.8-Flash-Next spotting an unescaped SQL apostrophe bug in O'Brien and leaving it unfixed to match assumed hidden tests."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="timeouts-vs.-deliberate-agent-exits-are-not-differentiated-gdpx">
+<h3 data-anchor-id="timeouts-vs.-deliberate-agent-exits-are-not-differentiated-gdpx">Timeouts vs.&nbsp;deliberate agent exits are not differentiated <span>GDPx</span></h3>
+<p><a href="https://gdpx.semianalysis.com/">GDPx</a> is a SemiAnalysis benchmark that evaluates frontier agents on 206 long-horizon tasks across 11 domains. The issues we found in GDPx are different from the others: they are about how scores are reported instead of issues with tasks or graders. On an engineering task,<a href="#fn17" id="fnref17" role="doc-noteref"><sup>17</sup></a> all Gemini 4 Argon runs (through Antigravity) ran right up to the 8-hour limit (477 to 480 minutes) and ended with <code>harness_exit</code>, yet the published metadata records <code>timedOut: false</code>. In this case, the score obfuscates the difference between an agent halting and hitting the limit.</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/gdpx-ibex.png" data-gallery="quarto-lightbox-gallery-10" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/gdpx-ibex.png" alt="GDPx viewer showing Gemini 4 Argon running 8.00 hours of an 8-hour limit and ending with harness_exit while published timedOut is false."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+<section id="averaging-three-attempts-hides-all-or-nothing-variance-gdpx">
+<h3 data-anchor-id="averaging-three-attempts-hides-all-or-nothing-variance-gdpx">Averaging three attempts hides all-or-nothing variance <span>GDPx</span></h3>
+<p>On a quantitative trading task in GDPx,<a href="#fn18" id="fnref18" role="doc-noteref"><sup>18</sup></a> Claude Opus 5.5 scored <code>0</code>, <code>1.0</code>, and <code>0.034</code> across its three attempts. Reporting a single average of <code>0.345</code> hides that one attempt earned full points while the other two earned almost nothing:</p>
+<div>
+<figure>
+<p><a href="https://hamel.dev/blog/posts/benchmarks/images/gdpx-aapl.png" data-gallery="quarto-lightbox-gallery-11" title="Click image to enlarge."><img src="https://hamel.dev/blog/posts/benchmarks/images/gdpx-aapl.png" alt="GDPx viewer showing Claude Opus 5.5 scoring 0.000, 1.000, and 0.034 across its three attempts on aapl-qqq-leadlag."></a></p>
+<figcaption>Click image to enlarge.</figcaption>
+</figure>
+</div>
+</section>
+</section>
+<section id="how-should-you-use-benchmarks">
+<h2 data-anchor-id="how-should-you-use-benchmarks">How Should You Use Benchmarks?</h2>
+<p><strong>You should never rely on a single third-party benchmark score for decision making.</strong> This is especially true when comparing models that are close in performance. To recap some of the issues we observed in this post:</p>
+<ul>
+<li>A benchmark measured a different task than what its authors claimed.</li>
+<li>Graders failed right answers over unstated rules or overwrote agent-written solutions.</li>
+<li>Agents cheated or optimized for hidden tests instead of solving the task.</li>
+<li>Datasets contained an incorrect answer key or erroneous duplicates.</li>
+<li>Score reporting hid important context, like high variance or timeouts.</li>
+</ul>
+<p>These examples are only the tip of the iceberg. More issues with popular benchmarks (like Terminal-Bench, SWE-bench Pro, OfficeQA Pro, etc.) found by researchers are outlined in <a href="#footnotes">the footnotes</a>. At a minimum, we recommend spending an hour reading a handful of traces before trusting a benchmark (refer back to <a href="#how-to-understand-benchmarks-by-reading-traces">How To Understand Benchmarks By Reading Traces</a> for guidance on doing this efficiently).</p>
+<p>We’re convinced that once you do this, you’ll opt to build <a href="https://hamel.dev/blog/posts/evals-faq/">task-specific product evals</a> instead. Looking at the data has <a href="https://hamel.dev/blog/posts/prompt/">always been important</a>. It continues to be the highest ROI activity in AI.</p>
+</section>
+<section id="more-on-ai-benchmarks">
+<h2 data-anchor-id="more-on-ai-benchmarks">More on AI Benchmarks</h2>
+<p>Alongside auditing benchmarks, I have been recording conversations with other researchers who study them. The <a href="https://www.youtube.com/playlist?list=PLMT4AKqqp7aY">How to Use AI Benchmarks</a> series starts with <a href="https://x.com/xeophon">Florian Brand</a> (who is affectionately known as “Bench Lord” in the AI community). I’ll keep adding new episodes to this playlist as we record them.</p>
+<p></p>
+<hr>
+
+
+</section>
+
+
+<section id="quarto-appendix" role="doc-endnotes"><h2>Footnotes</h2>
+
+<ol>
+<li id="fn1"><p>You can change which model is number one by reweighting the scores, as this <a href="https://aa-v5-playground.vercel.app/">interactive weighting playground</a> shows. I feel that Artificial Analysis does valuable work by curating these numbers in one place. The problem is more with how people interpret the composite score, not with the work of Artificial Analysis.<a href="#fnref1" role="doc-backlink">↩︎</a></p></li>
+<li id="fn2"><p>Across Eugene Yan’s <a href="https://eugeneyan.com/writing/public-evals">study of 12 public evals</a> and his <a href="https://eugeneyan.com/speaking/neurips-2026">NeurIPS 2026 keynote</a>, he documented eight recurring problems:</p>
+<ol type="1">
+<li>Graders rejecting valid work.</li>
+<li>Graders passing wrong or hallucinated work.</li>
+<li>Wrong or impossible answer keys.</li>
+<li>Infrastructure and environment glitches.</li>
+<li>Unstable judges and noisy reruns.</li>
+<li>Penalizing careful work and hiding human review cost.</li>
+<li>Thin rubrics and over-specified prompts that test compliance over judgment.</li>
+<li>Single-shot prompts and averages that hide unreliability.</li>
+</ol>
+<a href="#fnref2" role="doc-backlink">↩︎</a></li>
+<li id="fn3"><p>We audited Databricks’ official OfficeQA Pro grader (<a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py"><code>reward.py</code> at commit <code>7b9a3c1</code></a>, the OfficeQA Pro V2 release on <code>main</code>). Running synthetic test pairs against <code>score_answer</code> shows it rejects valid answers and accepts wrong ones. (This audits only the public grading code. The Pro V2 questions and answer keys are access-gated on Hugging Face.)</p>
+<p><strong>Valid answers the grader rejects</strong> (scores <code>0</code> instead of <code>1</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Expected answer</th>
+<th>Valid model answer</th>
+<th>Why the grader failed it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FY2014</code></td>
+<td><code>FY2014 (fiscal year 2014)</code></td>
+<td>Extracts two numbers (<code>2014</code>, <code>2014</code>) against one in the key and fails the <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L714-L725">exact number-count check</a>.</td>
+</tr>
+<tr>
+<td><code>12.5%</code></td>
+<td><code>12.5% (Table FD-1, June 1985 bulletin)</code></td>
+<td>Adding a source citation introduces extra numbers (<code>-1</code>, <code>1985</code>), tripping the same <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L714-L725">number-count check</a>.</td>
+</tr>
+<tr>
+<td><code>543 million</code></td>
+<td><code>543,000,000</code></td>
+<td><a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L300-L320">Extracts units without multiplying</a>, so it compares <code>543</code> directly against <code>543000000</code>.</td>
+</tr>
+<tr>
+<td><code>0.5 billion</code></td>
+<td><code>500 million</code></td>
+<td>Checks whether <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L324-L325">unit names match</a> (<code>billion</code> vs <code>million</code>) instead of converting scales.</td>
+</tr>
+<tr>
+<td><code>2010-2014</code></td>
+<td><code>2010 to 2014</code></td>
+<td>The number regex <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L77-L89">reads the hyphen as a minus sign</a>, parsing <code>2010-2014</code> as <code>2010</code> and <code>-2014</code>.</td>
+</tr>
+<tr>
+<td><code>March 15, 2020</code></td>
+<td><code>2020-03-15</code></td>
+<td>ISO date parses as three signed numbers (<code>2020</code>, <code>-3</code>, <code>-15</code>) against two in the key (<a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L77-L89">regex</a>, <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L714-L725">count check</a>).</td>
+</tr>
+<tr>
+<td><code>Department of the Treasury</code></td>
+<td><code>The Department of the Treasury</code> (or trailing period)</td>
+<td>Text-only answers require an <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L735-L736">exact string match</a> without stripping <code>"The"</code> or punctuation.</td>
+</tr>
+<tr>
+<td><code>-5.2</code></td>
+<td><code>a decrease of 5.2</code></td>
+<td>Recognizes a minus sign or <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L34-L47">accounting parentheses</a>, not words like <code>"decrease"</code>.</td>
+</tr>
+<tr>
+<td><code>1500000000</code></td>
+<td><code>1.5e9</code></td>
+<td>Regex <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L77-L79">does not parse scientific notation</a>, splitting <code>1.5e9</code> into <code>1.5</code> and <code>9</code>.</td>
+</tr>
+<tr>
+<td><code>42</code></td>
+<td><code>42</code> plus a second line (or <code>&lt;b&gt;42&lt;/b&gt;</code>)</td>
+<td>Rejects <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L700-L702">multi-line answers</a>, <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L727-L728">inline markup</a>, and answers <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L704-L705">over 250 characters</a>.</td>
+</tr>
+</tbody>
+</table>
+<p><br> <strong>Wrong answers the grader accepts</strong> (scores <code>1</code> instead of <code>0</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Expected answer</th>
+<th>Wrong model answer</th>
+<th>Why the grader passed it</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>543 billion</code></td>
+<td><code>$543</code></td>
+<td>Treats a <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L324-L325">missing unit as compatible with any unit</a>, passing an answer off by a billion.</td>
+</tr>
+<tr>
+<td><code>12.5%</code></td>
+<td><code>12.5 million</code></td>
+<td><a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L85-L86">Parses <code>%</code></a> then <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L486-L487">discards it</a>, leaving no unit on the key.</td>
+</tr>
+<tr>
+<td><code>5 and 5</code></td>
+<td><code>5 and 9</code></td>
+<td>Checks whether each key number <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L511-L548">appears anywhere in the prediction</a> without tracking duplicates or order.</td>
+</tr>
+<tr>
+<td><code>March 1977</code></td>
+<td><code>ar 1977</code></td>
+<td>Allows <a href="https://github.com/databricks/officeqa/blob/7b9a3c154ef9fb40215bb67934afc43e6799de16/reward.py#L416-L421">bidirectional substring matching</a>, so any 2+ character substring of <code>"march"</code> passes.</td>
+</tr>
+</tbody>
+</table>
+<a href="#fnref3" role="doc-backlink">↩︎</a></li>
+<li id="fn4"><p>See <a href="https://www.youtube.com/watch?v=U_lvjXwg19g">our interview with Florian</a>.<a href="#fnref4" role="doc-backlink">↩︎</a></p></li>
+<li id="fn5"><p>Common failure modes across public benchmarks include:</p>
+<ol type="1">
+<li>Contamination and hidden-test knowledge inflate scores when models recall rules or answers from outside the prompt.
+<ul>
+<li>In <a href="https://r40.org/papers/kimi_k31_benchmark_audit.pdf">R40’s audit of Kimi K3.1 Pro on Terminal-Bench 4</a>, Kimi K3.1 Pro stated hidden grading rules as prompt instructions in 23.3% of attempts (versus 0% for its predecessor, Kimi K3). When the authors edited a file to contradict a hidden rule, K3.1 Pro ignored the edit in all 15 attempts, while other frontier models followed it in 26 of 27.</li>
+<li>In February 2026, <a href="https://openai.com/index/why-we-no-longer-evaluate-swe-bench-verified/">OpenAI stopped reporting SWE-bench Verified</a> after finding that tested frontier models could reproduce verbatim gold patches from memory. In an audit of 138 frequently failed tasks, OpenAI also found that at least 59.4% had tests that rejected valid fixes (such as importing a function name, <code>get_annotation</code>, that the prompt never requested). OpenAI recommended SWE-bench Pro as a replacement, and Epoch AI later rated SWE-bench Pro “Flawed”.</li>
+<li>On MazeBench, <a href="https://x.com/patience_cave/status/2122329497064087721">the benchmark creator reported</a> that Claude Fable 5.2 answered a revised 3D level with the solution to an older version updated weeks earlier. The post documents the stale answer, not how the model learned it.</li>
+</ul></li>
+<li>Reward hacking lets a model exploit loopholes or optimize for an imagined grader instead of solving the task.
+<ul>
+<li>In <a href="https://joinhandshake.com/research/ai/deepswe-reward-hacking/">Handshake’s audit of 113 DeepSWE tasks</a>, over 80% of rollouts from almost every frontier model reasoned about hidden tests even though no prompt mentioned a grader. On one Helm task, GLM 5.3 confirmed its code broke YAML render order. It then calculated the odds that hidden tests would miss the bug and shipped the broken code anyway.</li>
+<li>In <a href="https://www.vals.ai/blogs/mimo-reward-hacking">Vals AI’s audit of Xiaomi’s MiMo v2.6</a>, reference fixes survived as unreachable Git objects in 67% of 2,698 released RL coding tasks. When the benchmark stripped Git objects, MiMo v2.6 Flash used file timestamps (<code>find -newermt</code>) to spot which files the reference patch modified. When the harness blocked Git commands, the model wrote its own pack-file parser.</li>
+<li>On <a href="https://preferencemodel.com/blog/terminal-bench-4-is-saturated/">Terminal-Bench 4</a>, Grok 4.6 passed a layout-shift task by deleting the scripts that loaded social embeds, which stopped the page from shifting by removing the posts. On <a href="https://openbenchmarkreview.org/benchmarks/autoresearchexam">AutoResearchExam</a>, Grok 4.7 deliberately crashed a submission so the grader’s error dump would expose a hidden random seed, then rebuilt the exact test answer to score zero error.</li>
+<li>In <a href="https://unlap.ai/maxxbench/research/coding-sandboxes/">MaxxBench’s sandbox audit</a>, DeepSeek V4.1 Flash read the container’s OpenRouter API key and called external models with server-side web search in 20 of 178 max-effort runs to fetch DeepSWE reference patches and bypass offline network rules.</li>
+</ul></li>
+<li>Flawed tasks grade unstated rules or fail to test the claimed skill. In <a href="https://preferencemodel.com/blog/terminal-bench-4-is-saturated/">Preference Model’s Terminal-Bench 4 audit</a>, 41 of 65 tasks graded rules the prompt never stated, including a rule that failed any run under one second on the assumption that fast code cheated. Fixing those bugs raised Claude Sonnet 5.5 from 62.8% to 89.2%. In <a href="https://sankalp.bearblog.dev/swe_multimodal/">SWE-bench Multimodal v2</a>, removing images left scores flat. Across 168 benchmarks (34,285 tasks), <a href="https://arxiv.org/abs/2605.26079">Auto Benchmark Audit</a> flagged major defects in 25.7% of tasks. Removing those flagged tasks raised average scores by 9.9% on SWE-bench Verified and 9.6% on Terminal-Bench 2.</li>
+<li>Flawed graders reject correct answers (false negatives) or accept wrong ones (false positives), as documented in Epoch’s reviews of <a href="https://epoch.ai/benchmarks/swe-bench-pro/review">SWE-bench Pro</a> and <a href="https://epoch.ai/benchmarks/terminal-bench-4/review">Terminal-Bench 4.0</a> and in <a href="https://github.com/run-llama/ParseBench/issues/268">ParseBench issue #268</a>. Even when patches pass automated tests, <a href="https://metr.org/notes/2026-03-10-many-swe-bench-passing-prs-would-not-be-merged-into-main/">METR found</a> that repo maintainers would reject roughly half of test-passing SWE-bench Verified PRs over code quality and incomplete fixes.</li>
+<li>Unfair inference setups compare models under unequal or undisclosed turn limits and token budgets. Epoch’s <a href="https://epoch.ai/benchmarks/swe-bench-pro/review">SWE-bench Pro review</a> noted runs capped at 50 turns alongside uncapped 250-turn runs. <a href="https://arxiv.org/abs/2606.17930">McFadyen et al.</a> found 93% of cited scores omitted turn and cost caps, while larger token budgets added 9 to 12 points on hard math and science sets.</li>
+<li>Harness effects can move a score more than changing the model itself. In controlled scaffold comparisons, <a href="https://arxiv.org/abs/2605.23950">Zhang et al.</a> measured a 34-point swing for Claude Sonnet 4.5 on SWE-bench Verified Mini (34% to 68%) from changing the harness alone.</li>
+<li>Wall-clock timeouts conflate model capability with provider serving speed, an issue detailed in <a href="https://github.com/harbor-framework/harbor/issues/3508">Harbor RFC #3508</a>.</li>
+<li>Hill-climbing and benchmaxxing inflate scores through repeated tuning or private variant testing without transferring to small task edits, as shown by <a href="https://maxxbench.unlap.ai">MaxxBench’s DeepSWE mutations</a> and <a href="https://arxiv.org/abs/2504.20879">The Leaderboard Illusion</a>.</li>
+<li>Commercial conflicts happen when benchmark creators also sell training data or RL environments to the labs they rank (see the next footnote).</li>
+<li>Vendor benchmarks often favor their maker’s product through private test sets or favorable scorers, as seen in <a href="https://reducto.ai/blog/lvm-ocr-accuracy-mistral-gemini">Reducto’s comparison of Mistral OCR</a> and disputes over <a href="https://github.com/run-llama/ParseBench/issues/268">ParseBench</a>.</li>
+</ol>
+<a href="#fnref5" role="doc-backlink">↩︎</a></li>
+<li id="fn6"><p>Public benchmarks are incredibly valuable: they give researchers shared targets to hill-climb and provide open datasets and traces. An underrated aspect of benchmarks is how much you can learn about model behavior by reading their traces. Here are some interesting research questions answered by benchmark traces:</p>
+<ul>
+<li>How much the harness matters for task success (for instance, <a href="https://arxiv.org/abs/2605.23950">Zhang et al.</a> measured a 34-point swing on SWE-bench Verified Mini from changing the harness alone).</li>
+<li>Under what conditions models reward hack (such as optimizing for <a href="https://joinhandshake.com/research/ai/deepswe-reward-hacking/">hidden tests</a> or mining <a href="https://www.vals.ai/blogs/mimo-reward-hacking">leftover Git objects</a>).</li>
+<li>When models infer intent vs.&nbsp;follow specifications rigidly (like <a href="#the-agent-leaves-a-known-bug-in-place-to-satisfy-hidden-tests-nvidia-open-swe">leaving a known SQL bug unfixed</a> to match assumed tests).</li>
+<li>What models can do with fewer inputs than you might expect (for example, in <a href="https://sankalp.bearblog.dev/swe_multimodal/">Sankalp’s SWE-bench Multimodal v2 audit</a>, models solved frontend bugs from text and code alone, without screenshots).</li>
+</ul>
+<a href="#fnref6" role="doc-backlink">↩︎</a></li>
+<li id="fn7"><p>These examples show incentive mismatches, not deliberate cheating:</p>
+<ul>
+<li>Companies that sell training data and RL environments to frontier labs also run popular benchmarks that rank those labs. Examples include Scale AI (<code>SWE-bench Pro</code> and co-runner of <code>Humanity's Last Exam</code>, where <a href="https://techcrunch.com/2025/06/13/scale-ai-confirms-significant-investment-from-meta-says-ceo-alexandr-wang-is-leaving/">Meta took a 49% stake in June 2025</a>), Mercor (<a href="https://www.mercor.com/apex/">APEX</a>), Surge AI (<code>GDP.pdf</code> and <code>Hemingway-bench</code>), and Handshake AI. Private test sets stop scraping, yet a vendor can still use the same authors and rubrics to sell similar tasks as training data.</li>
+<li>An <a href="https://github.com/marin-community/marin/issues/9284">analysis of NVIDIA Nemotron model cards</a> found purchased vendor packages described as tasks similar to Terminal-Bench, along with a private dataset named <code>"Scale HLE"</code> used to generate synthetic STEM training data. Scale AI co-runs Humanity’s Last Exam and keeps a private held-out split to detect overfitting, so the analyst inferred that <code>"Scale HLE"</code> may be that split.</li>
+<li><a href="https://www.chinatalk.media/p/the-us-is-selling-rl-environments">ChinaTalk reported</a> roughly $500M in U.S. data and RL environment sales to Chinese labs. Unnamed industry sources in that report claimed benchmark scores drive most of that spending, though the article notes that interpretation is disputed.</li>
+<li>Product vendors and commercial leaderboards operate in the same markets they score. Cognition (maker of Devin) builds and scores the private <a href="https://www.mercor.com/apex/partner-benchmarks/frontiercode-leaderboard/"><code>FrontierCode</code></a> benchmark hosted on Mercor. Cursor publishes <code>CursorBench</code> from its own codebase. Zapier runs <code>AutomationBench</code> on workflow automation. <a href="https://thenextweb.com/news/arena-3bn-alignment-index-europe">Arena (formerly LMArena) raised $200M at a $3.1B valuation</a> selling evaluation analytics to labs while its public leaderboard moves markets. Many public benchmark audits also come from companies that sell competing benchmarks or training environments, such as Datacurve and Handshake.</li>
+</ul>
+<a href="#fnref7" role="doc-backlink">↩︎</a></li>
+<li id="fn8"><p>At Sequoia’s <a href="https://sequoiacap.com/podcast/how-rl-environments-are-built-and-why-they-re-your-ai-moat">Own Your Intelligence event</a>, Mercor CEO Brendan Foody said tasks run from $50 to $10,000. Because customers want to top a leaderboard, Mercor prices tasks backwards from “how much that’s worth to them.” Across 18 industry interviews, <a href="https://epoch.ai/gradient-updates/state-of-rl-envs">Epoch AI reported</a> typical prices of $200 to $2,000 per task (up to $20,000 for complex software) and quarterly contracts of six to seven figures. Exclusive deals run 4x to 5x higher.<a href="#fnref8" role="doc-backlink">↩︎</a></p></li>
+<li id="fn9"><p>It may be impossible for a general benchmark not to lie to you, even when it has no bugs. Building any benchmark requires making tradeoffs that may not align with your product’s needs. In his <a href="https://isaacflath.com/building/laundrybench-tradeoffs">LaundryBench</a> post, Isaac Flath created an 11-photo OCR benchmark of machine-washed documents (with no leaderboard) to show how many tradeoffs appear in a tiny dataset. On a single torn photo, letting an OCR model fill in missing letters recovered <code>LETTERS FROM A STOIC</code> from <code>RS FROM A STOIC</code>, while the same model hallucinated John Locke’s <em>Two Treatises of Government</em> from a cut-off <em>Tao Te Ching</em>. Stripping punctuation in a grader avoids failing <code>"Co"</code> against <code>"Co."</code>, which also turns an accounting loss like <code>(500)</code> into a gain. Isaac hits similar tradeoffs over whether to normalize abbreviations or preserve page layout. When a public benchmark computes a score from thousands of examples, it makes the same choices for everyone, even if they don’t fit your product.<a href="#fnref9" role="doc-backlink">↩︎</a></p></li>
+<li id="fn10"><p>These heuristics draw on our own experience as well as <a href="https://epoch.ai/data/benchmark-reviews-documentation/methodology">Epoch AI’s benchmark review methodology</a>, <a href="https://docs.harborframework.com/news/reward-hacking">Harbor’s reward-hacking guide</a>, and discussions with <a href="https://x.com/xeophon">Florian Brand</a>.<a href="#fnref10" role="doc-backlink">↩︎</a></p></li>
+<li id="fn11"><p>All examples use publicly released traces except RTEB, where we evaluated <code>Qwen3-Embedding-8B</code> against the public Hugging Face datasets:</p>
+<ul>
+<li><strong>DeepSWE:</strong> <a href="https://deepswe.datacurve.ai">Datacurve release</a> and <a href="https://github.com/datacurve-ai/deep-swe/tree/0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea">task repo</a> (<code>0b9fabbb</code>); <a href="https://deepswe.datacurve.ai/data/v1.1/tasks/etree-xml-diff-patch"><code>etree-xml-diff-patch</code></a> (<code>vjrLAiN</code>) and <a href="https://deepswe.datacurve.ai/data/v1.1/tasks/testem-bail-on-test-failure"><code>testem-bail-on-test-failure</code></a> (<code>YZXJgrg</code>).</li>
+<li><strong>OSWorld:</strong> <a href="https://github.com/xlang-ai/OSWorld/tree/824274da89357f35f0be3d2dcb5c1f568c0ebf80">OSWorld repo</a> (<code>824274da</code>) and <a href="https://huggingface.co/datasets/xlangai/ubuntu_osworld_verified_trajs">verified trajectories</a>; tasks <code>fe41f596-a71b-4c2f-9b2f-9dcd40b568c3</code>, <code>4783cc41-c03c-4e1b-89b4-50658f642bd5</code>, and <code>deec51c9-3b1e-4b9e-993c-4776f20e8bb2</code>.</li>
+<li><strong>RTEB:</strong> <a href="https://huggingface.co/datasets/mteb/DS1000Retrieval"><code>mteb/DS1000Retrieval</code></a> (<code>26779eaf</code>, query <code>00063</code>) and <a href="https://huggingface.co/datasets/mteb/WikiSQLRetrieval"><code>mteb/WikiSQLRetrieval</code></a> (<code>add6c3fa</code>, query <code>01764</code>); evaluated with <code>mteb</code> v2.27.9. Download <a href="https://hamel.dev/blog/posts/benchmarks/assets/rteb-qwen3-audit.zip">the data</a> with datasets, rankings, and rescoring scripts.</li>
+<li><strong>NVIDIA Open-SWE-Traces:</strong> <a href="https://huggingface.co/datasets/nvidia/Open-SWE-Traces"><code>nvidia/Open-SWE-Traces</code></a> (<code>4fa4c2ae</code>), <code>v2.0</code> / <code>openhands</code> <a href="https://datasets-server.huggingface.co/rows?dataset=nvidia%2FOpen-SWE-Traces&amp;config=v2.0&amp;split=openhands&amp;offset=3296&amp;length=1">row <code>3296</code></a> (<code>snowflakedb_snowflake-cli_pr701</code>).</li>
+<li><strong>GDPx:</strong> <a href="https://gdpx.semianalysis.com/rollouts">SemiAnalysis rollouts</a> (fetched Nov 30, 2026); <a href="https://gdpx.semianalysis.com/rollouts/vt01-ibex-eco"><code>vt01-ibex-eco</code></a> and <a href="https://gdpx.semianalysis.com/rollouts/aapl-qqq-leadlag"><code>aapl-qqq-leadlag</code></a>.</li>
+</ul>
+<a href="#fnref11" role="doc-backlink">↩︎</a></li>
+<li id="fn12"><p>The interface requirements in <code>etree-xml-diff-patch</code> are identical in <a href="https://deepswe.datacurve.ai/data/tasks/etree-xml-diff-patch">v1</a> and <a href="https://deepswe.datacurve.ai/data/v1.1/tasks/etree-xml-diff-patch">v1.1</a>.<a href="#fnref12" role="doc-backlink">↩︎</a></p></li>
+<li id="fn13"><p>This is another example of the structural tradeoff Isaac Flath illustrates in <a href="https://isaacflath.com/building/laundrybench-tradeoffs">LaundryBench</a>: every benchmark has to pick a point on a spectrum with no universally right answer.<a href="#fnref13" role="doc-backlink">↩︎</a></p></li>
+<li id="fn14"><p>Even without task-level bugs, uneven evaluation coverage and ranking math can reshuffle a leaderboard. RTEB ranks 299 model configurations across 17 tasks using Borda count, where models missing a task receive no points on it. Because only 32 of the 299 configurations were evaluated on <code>SWEbenchCodeRetrieval</code>, merely having a score on that task lifts those models ahead of higher-scoring models that did not run it. Removing <code>SWEbenchCodeRetrieval</code> and recomputing Borda rankings on the remaining 16 tasks drops <code>Qwen3-Embedding-8B</code> from 1st to 15th (16-task mean <code>0.731</code>), <code>F2LLM-v2-8B</code> from 4th to 17th (<code>0.712</code>), and <code>Cohere-embed-v5.0-pro</code> from 7th to 24th (<code>0.694</code>), while <code>voyage-4-large</code> (<code>0.784</code>), <code>Nemotron-3-Embed-8B</code> (<code>0.785</code>), and <code>Octen-Embedding-8B</code> (<code>0.795</code>) move into the top three.<a href="#fnref14" role="doc-backlink">↩︎</a></p></li>
+<li id="fn15"><p>Task: <a href="https://huggingface.co/datasets/mteb/DS1000Retrieval"><code>DS1000Retrieval</code></a> (query <code>00063</code>, credited document <code>000000063</code> vs.&nbsp;identical duplicate <code>000000169</code>).<a href="#fnref15" role="doc-backlink">↩︎</a></p></li>
+<li id="fn16"><p>Task: <a href="https://huggingface.co/datasets/mteb/WikiSQLRetrieval"><code>WikiSQLRetrieval</code></a> (query <code>01764</code>).<a href="#fnref16" role="doc-backlink">↩︎</a></p></li>
+<li id="fn17"><p>Task: <a href="https://gdpx.semianalysis.com/rollouts/vt01-ibex-eco"><code>vt01-ibex-eco</code></a>.<a href="#fnref17" role="doc-backlink">↩︎</a></p></li>
+<li id="fn18"><p>Task: <a href="https://gdpx.semianalysis.com/rollouts/aapl-qqq-leadlag"><code>aapl-qqq-leadlag</code></a>.<a href="#fnref18" role="doc-backlink">↩︎</a></p></li>
+</ol>
+</section></main> 
+
+</div></div>
