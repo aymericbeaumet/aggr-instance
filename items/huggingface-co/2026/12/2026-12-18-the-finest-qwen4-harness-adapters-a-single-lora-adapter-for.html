@@ -1,0 +1,454 @@
+<div id="readability-page-1" class="page"><div> 
+<p>Think like <code>high</code>, spend like <code>low</code>. On SWE-bench Pro Hard, our Qwen4-35B-A3B harness adapter at <code>high</code> reasoning effort uses <strong>21% fewer output tokens per solved attempt</strong> than the base model at <code>low</code>. At <code>high</code>, both models achieve a solve rate of <strong>69.3%</strong> (avg@3, the mean solve rate over three attempts per task).</p>
+<p>Figure 1 shows how accuracy and token use change as you switch between <code>low</code>, <code>high</code> and <code>xhigh</code>. The <a href="https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted#results">model card</a> compares the adapter with the base model. The chart uses a different set of tasks for token counts because it includes only those solved by every model shown.</p>
+
+
+<p><em><a href="https://huggingface.co/buckets/huggingface/harness-adapters-blog-assets/resolve/qwen4-harness-adapters/pareto-anim.png">Figure 1</a>. Each line connects the three reasoning levels for one model. Switch benchmarks to compare the runs.</em></p>
+<p><a href="https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted">Get the adapter</a> or run the <a href="https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted-GGUF">merged GGUF</a> locally with llama.cpp.</p>
+<h2>
+	<a id="what-is-qwen4-35b-a3b-pi-adapted" href="#what-is-qwen4-35b-a3b-pi-adapted" rel="nofollow">
+		
+	</a>
+	<span>
+		What is Qwen4-35B-A3B-pi-adapted?
+	</span>
+</h2>
+<p><a href="https://huggingface.co/blog/harness-adapters-at-scale">Harness adapters</a> are small sets of weights trained with reinforcement learning (RL) inside an agent harness, the software that gives the model its prompts and tools. We use <a href="https://huggingface.co/docs/peft/main/en/conceptual_guides/lora">low-rank adaptation (LoRA)</a> to train those weights while keeping the base model frozen. An adapter can reduce the number of output tokens and tool calls per solved task. It can also improve scores on benchmarks like Terminal-Bench 2.1 and SWE-bench Pro.</p>
+<p>Since releasing our <a href="https://huggingface.co/harness-hub/models">first harness adapters</a>, we’ve added support for more harnesses, higher reasoning efforts and newer models you can run locally.</p>
+<p>Our goal with Qwen4-35B-A3B-pi-adapted was to train <strong>one adapter for all three reasoning levels</strong> in the <a href="https://github.com/earendil-works/pi" rel="nofollow">Pi coding agent</a>. We’re also sharing the training recipe. We used TRL’s <a href="https://huggingface.co/docs/trl/main/en/async_grpo_trainer"><code>AsyncGRPOTrainer</code></a> to train on software engineering and terminal tasks from our <a href="https://huggingface.co/datasets/harness-hub/UltraTerminal">UltraTerminal dataset</a>.</p>
+<p>The community has built adapters for other harnesses and models, too. You can browse them on the Hub with the <a href="https://huggingface.co/models?other=harness-adapter"><code>harness-adapter</code> tag</a>.</p>
+<h2>
+	<a id="grpo-training-at-a-single-reasoning-level" href="#grpo-training-at-a-single-reasoning-level" rel="nofollow">
+		
+	</a>
+	<span>
+		GRPO training at a single reasoning level
+	</span>
+</h2>
+<p>Our previous recipes used <a href="https://huggingface.co/docs/trl/main/en/grpo_trainer">Group Relative Policy Optimization (GRPO)</a> at a single reasoning level. We trained the first Pi adapter for Qwen3.8-27B with thinking disabled. Later runs used the default reasoning level in the chat template, and the <a href="https://huggingface.co/collections/harness-hub/qwen4-35b-a3b-harness-adapters">Qwen4 preview adapters</a> trained at <code>xhigh</code>.</p>
+<p>With <a href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Qwen4-35B-A3B</a>, we found that gains at one reasoning level didn’t reliably transfer to the others. One possible explanation lies in the chat template. It changes a sentence in the system prompt to tell the model how much effort to use. An adapter trained at a single effort sees only one version of that instruction.</p>
+<p>We saw better transfer across harnesses at the same reasoning level in our early Qwen3.8-27B experiments. Community members reported similar results. Figure 2 illustrates the difference.</p>
+
+
+<p><em><a href="https://huggingface.co/buckets/huggingface/harness-adapters-blog-assets/resolve/qwen4-harness-adapters/effort-transfer.png">Figure 2</a>. An adapter trained at <code>high</code> sees a different instruction at <code>low</code> and <code>xhigh</code>.</em></p>
+<h2>
+	<a id="related-work" href="#related-work" rel="nofollow">
+		
+	</a>
+	<span>
+		Related work
+	</span>
+</h2>
+<p>How do other teams train models that support multiple reasoning levels? We compared how they select the effort, how they organize RL training and how they reward efficiency. Table 1 summarizes the approaches.</p>
+<details>
+<summary>Table 1. How reasoning models control effort and reward efficiency</summary>
+
+<div>
+	<table>
+		<thead><tr>
+<th>Work</th>
+<th>Effort control</th>
+<th>Training</th>
+<th>Reward or loss</th>
+</tr>
+
+		</thead><tbody><tr>
+<td><a href="https://labs.baseten.co/articles/nibbling-open-source-post-training" rel="nofollow">Nibbling (Base Labs)</a></td>
+<td>Discrete levels from low to xhigh on Inkling 2 Small</td>
+<td>Domain-specific GRPO, then multi-teacher on-policy distillation (MOPD) with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>β</mi><mo>=</mo><mn>0.2</mn></mrow>\beta = 0.2</math></span></span></td>
+<td>Mean-centered rewards, no division by the standard deviation or response length, and an importance sampling cap of 2. Coding cost counts output tokens, 0.2 × input tokens and 50 × tool seconds. STEM tasks penalize correct solutions only above the 75th percentile.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2612.11484">MiniMax-M4, §6.2.3</a></td>
+<td>Discrete levels for agents</td>
+<td>Joint CISPO training, then MOPD</td>
+<td>Capped token and turn penalties above each prompt and budget group’s lower quantiles. The penalties decay exponentially, with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>C</mi><mi>max</mi><mo>⁡</mo></msub><mo>&lt;</mo><mn>1</mn></mrow>C_{\max} &lt; 1</math></span></span>.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2611.32131">Baidu ERNIE</a></td>
+<td>Discrete levels</td>
+<td>Joint GSPO with a dense KL penalty</td>
+<td>A length penalty with a buffer at low and medium. The highest level uses a token-summed reverse KL penalty against a frozen reference policy with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>β</mi><mo>=</mo><mn>0.5</mn></mrow>\beta = 0.5</math></span></span> and no length penalty.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2609.19969">DeepSeek-V4.1-Flash, §5.1.4</a></td>
+<td>Scalar budget <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>b</mi><mo>∈</mo><mo stretchy="false">[</mo><mn>1</mn><mo separator="true">,</mo><mn>100</mn><mo stretchy="false">]</mo></mrow>b \in [1,100]</math></span></span></td>
+<td>Joint RL, then on-policy distillation (OPD)</td>
+<td>Capped linear token penalty with an exponentially decaying price <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>k</mi><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo><mo>=</mo><msub><mi>k</mi><mn>0</mn></msub><mi>exp</mi><mo>⁡</mo><mo stretchy="false">(</mo><mo>−</mo><mo stretchy="false">(</mo><mi>b</mi><mo>−</mo><msub><mi>b</mi><mi>min</mi><mo>⁡</mo></msub><mo stretchy="false">)</mo><mi mathvariant="normal">/</mi><mi>τ</mi><mo stretchy="false">)</mo></mrow>k(b) = k_0 \exp(-(b-b_{\min})/\tau)</math></span></span>. Rewards are centered per prompt and budget.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2607.24653">Kimi K3</a> and <a href="https://huggingface.co/papers/2606.19348">DeepSeek-V4</a></td>
+<td>Discrete levels</td>
+<td>Specialist RL, then multi-teacher OPD</td>
+<td>Separate teachers per domain and effort use threshold or length penalties. Kimi counts tool arguments. Reverse KL distillation combines the teachers.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2601.08310">ORBIT</a></td>
+<td>Discrete levels from low to xhigh</td>
+<td>Sequential RL, weight averaging, then multi-teacher OPD</td>
+<td>Binary, verifiable rewards with progressively shorter limits (32k, 16k, 8k and 4k) and no length penalty. Distillation uses reverse KL.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2512.20848">Nemotron 3</a> and <a href="https://thinkingmachines.ai/news/introducing-inkling/" rel="nofollow">Inkling</a></td>
+<td>Discrete levels or a scalar in <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo stretchy="false">[</mo><mn>0</mn><mo separator="true">,</mo><mn>0.99</mn><mo stretchy="false">]</mo></mrow>[0,0.99]</math></span></span></td>
+<td>Supervised fine-tuning (SFT), then joint RL</td>
+<td>An effort tag in the prompt and an effort-dependent per-token cost. NVIDIA also teaches hard budgets by truncating 3–12% of SFT examples.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2508.18773">ThinkDial</a></td>
+<td>Three discrete modes</td>
+<td>Mode-specific SFT, then DAPO</td>
+<td>A tier-weighted min–max length reward covers reasoning and answer tokens. A separate penalty (±0.5) discourages moving reasoning into the answer.</td>
+</tr>
+<tr>
+<td><a href="https://huggingface.co/papers/2503.04697">L1 / LCPO</a>, <a href="https://huggingface.co/papers/2508.17196">BudgetThinker</a>, <a href="https://huggingface.co/papers/2510.27042">e1</a> and <a href="https://huggingface.co/papers/2505.15612">LASER-DE</a></td>
+<td>Token budget or relative budget <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>r</mi><mo>∈</mo><mo stretchy="false">[</mo><mn>0.2</mn><mo separator="true">,</mo><mn>1</mn><mo stretchy="false">]</mo></mrow>r \in [0.2,1]</math></span></span></td>
+<td>Budget-conditioned GRPO</td>
+<td>Exact or maximum lengths (L1), quadratic penalties (BudgetThinker), hard thresholds (e1) or step rewards (LASER-DE).</td>
+</tr>
+</tbody>
+	</table>
+</div>
+</details>
+
+<p>Most of these methods train jointly across reasoning levels, but their reward functions vary. Some cap the efficiency reward to avoid a collapse in output length. Others tune the length reward for each reasoning level.</p>
+<p>Nibbling also counts input tokens to encourage the model to inspect its inputs more efficiently. Some methods, including ERNIE and ORBIT, omit the length penalty at the highest effort. Others, including DeepSeek-V4.1-Flash, MiniMax-M4 and Nibbling, apply a small penalty that decays as effort increases. Either way, the model has more room to reason at the highest effort.</p>
+<h2>
+	<a id="baseline" href="#baseline" rel="nofollow">
+		
+	</a>
+	<span>
+		Baseline
+	</span>
+</h2>
+<p>We continued to use GRPO for the RL stage and started with a simple baseline. We duplicated each of the 447 tasks from the hard subset of <a href="https://huggingface.co/datasets/harness-hub/UltraTerminal">UltraTerminal</a> across all three reasoning levels.</p>
+<p>During a GRPO step, the model runs the same task at <code>low</code>, <code>high</code> and <code>xhigh</code>. Each effort gets its own group of attempts, called rollouts. As Figure 3 shows, we compare rollouts within each group and average the three losses for a single update.</p>
+
+
+<p><em><a href="https://huggingface.co/buckets/huggingface/harness-adapters-blog-assets/resolve/qwen4-harness-adapters/multi-effort-grpo.png">Figure 3</a>. Each reasoning level contributes one third of the loss.</em></p>
+<p>We use the same tool-call budget at every effort. The length penalty grows linearly from the first token and reaches its cap at 8k, 16k and 32k tokens for <code>low</code>, <code>high</code> and <code>xhigh</code>, respectively.</p>
+<p>Let <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>E</mi></mrow>E</math></span></span> be the set of three reasoning levels. Averaging over <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>e</mi><mo>∈</mo><mi>E</mi></mrow>e \in E</math></span></span> gives the final loss</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi mathvariant="script">L</mi><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">i</mi></mrow></msub><mo stretchy="false">(</mo><mi>θ</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mn>1</mn><mn>3</mn></mfrac><munder><mo>∑</mo><mrow><mi>e</mi><mo>∈</mo><mi>E</mi></mrow></munder><msubsup><mi mathvariant="script">L</mi><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">R</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">O</mi></mrow><mrow><mo stretchy="false">(</mo><mi>e</mi><mo stretchy="false">)</mo></mrow></msubsup><mo stretchy="false">(</mo><mi>θ</mi><mo stretchy="false">)</mo><mi mathvariant="normal">.</mi></mrow>
+\mathcal{L}_{\mathrm{multi}}(\theta)
+= \frac{1}{3} \sum_{e \in E} \mathcal{L}_{\mathrm{GRPO}}^{(e)}(\theta).
+</math></span></span></span></p>
+<details>
+<summary>Expand the GRPO loss for each reasoning level</summary>
+
+<p>For a task <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>x</mi></mrow>x</math></span></span> sampled from <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi mathvariant="script">D</mi><mi>e</mi></msub></mrow>\mathcal{D}_e</math></span></span>, the old policy generates a group of <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>G</mi></mrow>G</math></span></span> rollouts at effort <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>e</mi></mrow>e</math></span></span>. We compute each rollout’s advantage <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msubsup><mover accent="true"><mi>A</mi><mo>^</mo></mover><mi>i</mi><mrow><mo stretchy="false">(</mo><mi>e</mi><mo stretchy="false">)</mo></mrow></msubsup></mrow>\hat{A}_i^{(e)}</math></span></span> relative to the other rollouts in that group.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>y</mi><mn>1</mn></msub><mo separator="true">,</mo><mo>…</mo><mo separator="true">,</mo><msub><mi>y</mi><mi>G</mi></msub><mo>∼</mo><msub><mi>π</mi><mrow><mi mathvariant="normal">o</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">d</mi></mrow></msub><mo stretchy="false">(</mo><mo>⋅</mo><mo>∣</mo><mi>x</mi><mo separator="true">,</mo><mi>e</mi><mo stretchy="false">)</mo></mrow>
+y_1,\ldots,y_G \sim \pi_{\mathrm{old}}(\cdot \mid x,e)
+</math></span></span></span></p>
+<p>The token importance ratio compares the probability of the same token under the current and old policies, given the preceding tokens.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>ρ</mi><mrow><mi>i</mi><mo separator="true">,</mo><mi>t</mi></mrow></msub><mo stretchy="false">(</mo><mi>θ</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><msub><mi>π</mi><mi>θ</mi></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mrow><mi>i</mi><mo separator="true">,</mo><mi>t</mi></mrow></msub><mo>∣</mo><mi>x</mi><mo separator="true">,</mo><mi>e</mi><mo separator="true">,</mo><msub><mi>y</mi><mrow><mi>i</mi><mo separator="true">,</mo><mo>&lt;</mo><mi>t</mi></mrow></msub><mo stretchy="false">)</mo></mrow><mrow><msub><mi>π</mi><mrow><mi mathvariant="normal">o</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">d</mi></mrow></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mrow><mi>i</mi><mo separator="true">,</mo><mi>t</mi></mrow></msub><mo>∣</mo><mi>x</mi><mo separator="true">,</mo><mi>e</mi><mo separator="true">,</mo><msub><mi>y</mi><mrow><mi>i</mi><mo separator="true">,</mo><mo>&lt;</mo><mi>t</mi></mrow></msub><mo stretchy="false">)</mo></mrow></mfrac></mrow>
+\rho_{i,t}(\theta) =
+\frac{\pi_\theta(y_{i,t} \mid x,e,y_{i,\lt t})}
+{\pi_{\mathrm{old}}(y_{i,t} \mid x,e,y_{i,\lt t})}
+</math></span></span></span></p>
+<p>Writing <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>ρ</mi><mo>=</mo><msub><mi>ρ</mi><mrow><mi>i</mi><mo separator="true">,</mo><mi>t</mi></mrow></msub><mo stretchy="false">(</mo><mi>θ</mi><mo stretchy="false">)</mo></mrow>\rho = \rho_{i,t}(\theta)</math></span></span> and <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>A</mi><mo>=</mo><msubsup><mover accent="true"><mi>A</mi><mo>^</mo></mover><mi>i</mi><mrow><mo stretchy="false">(</mo><mi>e</mi><mo stretchy="false">)</mo></mrow></msubsup></mrow>A = \hat{A}_i^{(e)}</math></span></span>, the clipped objective for one token is</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>s</mi><mrow><mi>i</mi><mo separator="true">,</mo><mi>t</mi></mrow></msub><mo>=</mo><mi>min</mi><mo>⁡</mo><mo fence="true" stretchy="true" minsize="1.2em" maxsize="1.2em">(</mo><mi>ρ</mi><mi>A</mi><mo separator="true">,</mo><mtext>&nbsp;</mtext><mrow><mi mathvariant="normal">c</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">p</mi></mrow><mo stretchy="false">(</mo><mi>ρ</mi><mo separator="true">,</mo><mn>1</mn><mo>−</mo><mi>ε</mi><mo separator="true">,</mo><mn>1</mn><mo>+</mo><mi>ε</mi><mo stretchy="false">)</mo><mi>A</mi><mo fence="true" stretchy="true" minsize="1.2em" maxsize="1.2em">)</mo><mi mathvariant="normal">.</mi></mrow>
+s_{i,t} = \min\bigl(\rho A,\ \mathrm{clip}(\rho,1-\varepsilon,1+\varepsilon) A\bigr).
+</math></span></span></span></p>
+<p>We average over the tokens in each rollout and then over the group. The expectation is over tasks and sampled rollouts.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msubsup><mi mathvariant="script">L</mi><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">R</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">O</mi></mrow><mrow><mo stretchy="false">(</mo><mi>e</mi><mo stretchy="false">)</mo></mrow></msubsup><mo stretchy="false">(</mo><mi>θ</mi><mo stretchy="false">)</mo><mo>=</mo><mo>−</mo><mi mathvariant="double-struck">E</mi><mrow><mo fence="true">[</mo><mfrac><mn>1</mn><mi>G</mi></mfrac><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>G</mi></munderover><mfrac><mn>1</mn><mrow><mi mathvariant="normal">∣</mi><msub><mi>y</mi><mi>i</mi></msub><mi mathvariant="normal">∣</mi></mrow></mfrac><munderover><mo>∑</mo><mrow><mi>t</mi><mo>=</mo><mn>1</mn></mrow><mrow><mi mathvariant="normal">∣</mi><msub><mi>y</mi><mi>i</mi></msub><mi mathvariant="normal">∣</mi></mrow></munderover><msub><mi>s</mi><mrow><mi>i</mi><mo separator="true">,</mo><mi>t</mi></mrow></msub><mo fence="true">]</mo></mrow><mi mathvariant="normal">.</mi></mrow>
+\mathcal{L}_{\mathrm{GRPO}}^{(e)}(\theta)
+= -\mathbb{E}\left[
+\frac{1}{G} \sum_{i=1}^{G}
+\frac{1}{|y_i|} \sum_{t=1}^{|y_i|} s_{i,t}
+\right].
+</math></span></span></span></p>
+</details>
+
+<p>The baseline uses the default GRPO advantage normalization. It subtracts the group’s mean reward from each reward and divides the result by the group’s standard deviation.</p>
+<h2>
+	<a id="variants-inspired-by-the-literature" href="#variants-inspired-by-the-literature" rel="nofollow">
+		
+	</a>
+	<span>
+		Variants inspired by the literature
+	</span>
+</h2>
+<p>On solved tasks, the baseline’s output length at <code>high</code> began to approach that of <code>low</code>. <a href="https://huggingface.co/papers/2611.32131">Baidu ERNIE</a> and <a href="https://huggingface.co/papers/2601.08310">ORBIT</a> report similar behavior. We tested changes to the advantage calculation, the length penalty and the mix of training tasks.</p>
+<h3>
+	<a id="remove-the-default-grpo-normalization" href="#remove-the-default-grpo-normalization" rel="nofollow">
+		
+	</a>
+	<span>
+		Remove the default GRPO normalization
+	</span>
+</h3>
+<p>For a group of <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>G</mi></mrow>G</math></span></span> rollouts sampled for a fixed prompt and effort <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo stretchy="false">(</mo><mi>x</mi><mo separator="true">,</mo><mi>e</mi><mo stretchy="false">)</mo></mrow>(x,e)</math></span></span>, standard GRPO computes the advantage of rollout <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>i</mi></mrow>i</math></span></span> from its reward <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>r</mi><mi>i</mi></msub></mrow>r_i</math></span></span> and the group mean <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mover accent="true"><mi>r</mi><mo>ˉ</mo></mover></mrow>\bar r</math></span></span>.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mover accent="true"><mi>A</mi><mo>^</mo></mover><mi>i</mi></msub><mo>=</mo><mfrac><mrow><msub><mi>r</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>r</mi><mo>ˉ</mo></mover></mrow><mrow><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>r</mi><mo stretchy="false">)</mo><mo>+</mo><mi>ε</mi></mrow></mfrac><mo separator="true">,</mo><mspace width="2em"></mspace><mover accent="true"><mi>r</mi><mo>ˉ</mo></mover><mo>=</mo><mfrac><mn>1</mn><mi>G</mi></mfrac><munderover><mo>∑</mo><mrow><mi>j</mi><mo>=</mo><mn>1</mn></mrow><mi>G</mi></munderover><msub><mi>r</mi><mi>j</mi></msub></mrow>
+\hat{A}_i = \frac{r_i-\bar r}{\mathrm{std}(r)+\varepsilon},
+\qquad \bar r = \frac{1}{G}\sum_{j=1}^{G} r_j
+</math></span></span></span></p>
+<p>The verifier gives each rollout a score <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>v</mi><mi>i</mi></msub></mrow>v_i</math></span></span> of 1 for a pass or 0 for a failure. For correct rollouts, we add a length term that depends on the reasoning effort and a bonus for using fewer tools. Together, these two terms form an efficiency adjustment <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>b</mi><mi>i</mi></msub></mrow>b_i</math></span></span> that is small relative to the reward for correctness.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>b</mi><mi>i</mi></msub><mo>=</mo><msub><mi>α</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">n</mi></mrow></msub><msub><mi>s</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">n</mi></mrow></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mi>i</mi></msub><mo separator="true">;</mo><mi>e</mi><mo stretchy="false">)</mo><mo>+</mo><msub><mi>α</mi><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">l</mi></mrow></msub><msub><mi>s</mi><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">l</mi></mrow></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mi>i</mi></msub><mo stretchy="false">)</mo></mrow>
+b_i = \alpha_{\mathrm{len}} s_{\mathrm{len}}(y_i;e)
++ \alpha_{\mathrm{tool}} s_{\mathrm{tool}}(y_i)
+</math></span></span></span></p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>r</mi><mi>i</mi></msub><mo>=</mo><msub><mi>v</mi><mi>i</mi></msub><mo stretchy="false">(</mo><mn>1</mn><mo>+</mo><msub><mi>b</mi><mi>i</mi></msub><mo stretchy="false">)</mo></mrow>
+r_i = v_i(1+b_i)
+</math></span></span></span></p>
+<p>What happens when every rollout in a group solves the task? All rollouts earn the same correctness reward of 1. That constant cancels when we subtract the mean and has no effect on the standard deviation.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>r</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>r</mi><mo>ˉ</mo></mover><mo>=</mo><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>b</mi><mo>ˉ</mo></mover><mo separator="true">,</mo><mspace width="2em"></mspace><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>r</mi><mo stretchy="false">)</mo><mo>=</mo><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo></mrow>
+r_i-\bar r = b_i-\bar b, \qquad
+\mathrm{std}(r) = \mathrm{std}(b)
+</math></span></span></span></p>
+<p>Substituting these terms into the GRPO advantage gives the following approximation when <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo><mo>≫</mo><mi>ε</mi></mrow>\mathrm{std}(b) \gg \varepsilon</math></span></span>.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msubsup><mover accent="true"><mi>A</mi><mo>^</mo></mover><mi>i</mi><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">R</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">O</mi></mrow></msubsup><mo>=</mo><mfrac><mrow><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>b</mi><mo>ˉ</mo></mover></mrow><mrow><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo><mo>+</mo><mi>ε</mi></mrow></mfrac><mo>≈</mo><mfrac><mrow><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>b</mi><mo>ˉ</mo></mover></mrow><mrow><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo></mrow></mfrac></mrow>
+\hat A_i^{\mathrm{GRPO}}
+= \frac{b_i-\bar b}{\mathrm{std}(b)+\varepsilon}
+\approx \frac{b_i-\bar b}{\mathrm{std}(b)}
+</math></span></span></span></p>
+<p>This creates two failure modes in groups where every rollout passes, as analyzed in <a href="https://huggingface.co/papers/2611.32131">Baidu ERNIE, Proposition 4.1</a>.</p>
+<ol>
+<li><strong>Small efficiency differences get amplified.</strong> In a group with both passes and failures, the standard deviation of rewards might be 0.50. An efficiency difference of 0.02 then contributes about 0.04 to the advantage. If every rollout passes and the standard deviation falls to 0.02, the same difference contributes about 1. That’s as large as a typical pass/fail signal.</li>
+<li><strong>The penalty loses its effort dependence.</strong> The length penalty grows half as fast at <code>high</code> as at <code>low</code>. When length dominates <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>b</mi><mi>i</mi></msub></mrow>b_i</math></span></span>, the same factor scales both the numerator and denominator of <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo stretchy="false">(</mo><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>b</mi><mo>ˉ</mo></mover><mo stretchy="false">)</mo><mi mathvariant="normal">/</mi><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">d</mi></mrow><mo stretchy="false">(</mo><mi>b</mi><mo stretchy="false">)</mo></mrow>(b_i-\bar b)/\mathrm{std}(b)</math></span></span> and cancels out. As more groups solve the task on every attempt, <code>high</code> comes under the same pressure to shorten its outputs as <code>low</code>.</li>
+</ol>
+<p>Dropping the standard deviation from the denominator (<code>scale_rewards="none"</code>) gives the mean-centered advantage used in our Dr. GRPO run. When every rollout passes, it reduces to</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msubsup><mover accent="true"><mi>A</mi><mo>^</mo></mover><mi>i</mi><mrow><mi mathvariant="normal">D</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">.</mi><mtext> </mtext><mi mathvariant="normal">G</mi><mi mathvariant="normal">R</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">O</mi></mrow></msubsup><mo>=</mo><msub><mi>r</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>r</mi><mo>ˉ</mo></mover><mo>=</mo><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>b</mi><mo>ˉ</mo></mover><mi mathvariant="normal">.</mi></mrow>
+\hat A_i^{\mathrm{Dr.\,GRPO}} = r_i-\bar r = b_i-\bar b.
+</math></span></span></span></p>
+<p>The correctness term still cancels, but <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>b</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>b</mi><mo>ˉ</mo></mover></mrow>b_i-\bar b</math></span></span> stays at its original scale. This preserves the gentler length penalty at <code>high</code>. Figure 4 compares the two calculations on the same rollouts.</p>
+
+
+<p><em><a href="https://huggingface.co/buckets/huggingface/harness-adapters-blog-assets/resolve/qwen4-harness-adapters/std-inflation.png">Figure 4</a>. Switch from a mixed group to one where every rollout passes to see how normalization changes the advantages.</em></p>
+<h3>
+	<a id="adapt-the-length-penalty-to-each-reasoning-level" href="#adapt-the-length-penalty-to-each-reasoning-level" rel="nofollow">
+		
+	</a>
+	<span>
+		Adapt the length penalty to each reasoning level
+	</span>
+</h3>
+<p>Some methods put a floor under the length penalty. Below that threshold, shortening an answer earns no further reward. This can prevent the model from producing excessively short answers.</p>
+<p>Our baseline penalty grows linearly up to the 8k, 16k and 32k token caps. We also tested caps based on the median number of tokens the base model used on tasks it solved at each reasoning level.</p>
+<h3>
+	<a id="keep-a-small-penalty-at-xhigh" href="#keep-a-small-penalty-at-xhigh" rel="nofollow">
+		
+	</a>
+	<span>
+		Keep a small penalty at <code>xhigh</code>
+	</span>
+</h3>
+<p>We also wanted some efficiency gains at <code>xhigh</code>. Following DeepSeek-V4.1-Flash, MiniMax-M4 and Nibbling, we kept a length penalty at every effort but reduced its weight as effort increased.</p>
+<p>In the Dr. GRPO run (J1), we measured both output tokens <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>T</mi><mi>i</mi></msub></mrow>T_i</math></span></span> and tool calls <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>N</mi><mi>i</mi></msub></mrow>N_i</math></span></span> relative to the other passing rollouts in the group. Let <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>P</mi></mrow>P</math></span></span> be the set of passing rollouts. We penalized only the excess above the 25th percentile of each measure, scaled by the token and tool-call budgets <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>L</mi><mi>e</mi></msub></mrow>L_e</math></span></span> and <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>B</mi><mi>e</mi></msub></mrow>B_e</math></span></span>. Here <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mo stretchy="false">[</mo><mi>z</mi><msub><mo stretchy="false">]</mo><mo>+</mo></msub><mo>=</mo><mi>max</mi><mo>⁡</mo><mo stretchy="false">(</mo><mn>0</mn><mo separator="true">,</mo><mi>z</mi><mo stretchy="false">)</mo></mrow>[z]_+ = \max(0,z)</math></span></span>.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>g</mi><mi>i</mi></msub><mo>=</mo><mfrac><mrow><mo stretchy="false">[</mo><msub><mi>T</mi><mi>i</mi></msub><mo>−</mo><msub><mi>Q</mi><mn>0.25</mn></msub><mo stretchy="false">(</mo><msub><mi>T</mi><mi>P</mi></msub><mo stretchy="false">)</mo><msub><mo stretchy="false">]</mo><mo>+</mo></msub></mrow><msub><mi>L</mi><mi>e</mi></msub></mfrac><mo>+</mo><mfrac><mrow><mo stretchy="false">[</mo><msub><mi>N</mi><mi>i</mi></msub><mo>−</mo><msub><mi>Q</mi><mn>0.25</mn></msub><mo stretchy="false">(</mo><msub><mi>N</mi><mi>P</mi></msub><mo stretchy="false">)</mo><msub><mo stretchy="false">]</mo><mo>+</mo></msub></mrow><msub><mi>B</mi><mi>e</mi></msub></mfrac></mrow>
+g_i =
+\frac{[T_i-Q_{0.25}(T_P)]_+}{L_e}
++ \frac{[N_i-Q_{0.25}(N_P)]_+}{B_e}
+</math></span></span></span></p>
+<p>We applied the penalty only to passing rollouts in groups with at least two passes.</p>
+<p><span><span><span><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow><msub><mi>r</mi><mi>i</mi></msub><mo>=</mo><msub><mi>v</mi><mi>i</mi></msub><mo>−</mo><mn mathvariant="double-struck">1</mn><mo stretchy="false">[</mo><msub><mi>v</mi><mi>i</mi></msub><mo>=</mo><mn>1</mn><mo stretchy="false">]</mo><mtext> </mtext><mn mathvariant="double-struck">1</mn><mo stretchy="false">[</mo><mi mathvariant="normal">∣</mi><mi>P</mi><mi mathvariant="normal">∣</mi><mo>≥</mo><mn>2</mn><mo stretchy="false">]</mo><mtext> </mtext><mi>min</mi><mo>⁡</mo><mo stretchy="false">(</mo><mn>0.6</mn><mo separator="true">,</mo><msub><mi>k</mi><mi>e</mi></msub><msub><mi>g</mi><mi>i</mi></msub><mo stretchy="false">)</mo></mrow>
+r_i = v_i - \mathbb{1}[v_i=1]\,\mathbb{1}[|P|\ge 2]\,
+\min(0.6,k_e g_i)
+</math></span></span></span></p>
+<p>We set <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>k</mi><mi>e</mi></msub></mrow>k_e</math></span></span> to 0.4, 0.1 and 0.03 for <code>low</code>, <code>high</code> and <code>xhigh</code>, respectively. The cap of 0.6 ensures a pass always earns more than a failure. We then centered the rewards without dividing by the standard deviation.</p>
+<h3>
+	<a id="limit-the-share-of-tasks-the-model-always-solves" href="#limit-the-share-of-tasks-the-model-always-solves" rel="nofollow">
+		
+	</a>
+	<span>
+		Limit the share of tasks the model always solves
+	</span>
+</h3>
+<p>When every rollout passes, the only differences in reward come from efficiency. In the filtered runs, we dropped every task the base model solved on all three attempts at a given effort and kept only 10% of the tasks it never solved. In J1, we brought back 5% of the always-solved tasks so the model still had a small incentive to shorten answers on easy tasks.</p>
+<h3>
+	<a id="summary-of-experiments" href="#summary-of-experiments" rel="nofollow">
+		
+	</a>
+	<span>
+		Summary of experiments
+	</span>
+</h3>
+<p>Table 2 shows how we combined these changes. Values separated by slashes correspond to <code>low</code>, <code>high</code> and <code>xhigh</code>, in that order.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Run</th>
+<th>Advantage</th>
+<th>Length penalty and tool reward</th>
+<th>Floor</th>
+<th>Tasks</th>
+</tr>
+
+		</thead><tbody><tr>
+<td>Baseline</td>
+<td>Standard GRPO</td>
+<td>Length penalty <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>0.2</mn><mi>min</mi><mo>⁡</mo><mo stretchy="false">(</mo><mn>1</mn><mo separator="true">,</mo><mi>T</mi><mi mathvariant="normal">/</mi><msub><mi>L</mi><mi>e</mi></msub><mo stretchy="false">)</mo></mrow>0.2\min(1,T/L_e)</math></span></span> with <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><msub><mi>L</mi><mi>e</mi></msub></mrow>L_e</math></span></span> = 8k / 16k / 32k. Tool bonus <span><span><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mn>0.2</mn><mi>max</mi><mo>⁡</mo><mo stretchy="false">(</mo><mn>0</mn><mo separator="true">,</mo><mn>1</mn><mo>−</mo><mi>N</mi><mi mathvariant="normal">/</mi><mn>30</mn><mo stretchy="false">)</mo></mrow>0.2\max(0,1-N/30)</math></span></span>.</td>
+<td>None</td>
+<td>All 447 tasks at all three efforts</td>
+</tr>
+<tr>
+<td>Filtered data + adapted reward</td>
+<td>Standard GRPO</td>
+<td>Same form with base model medians of 8,192 / 12,288 / 24,576 tokens and 14 / 15 / 21 tool calls</td>
+<td>None</td>
+<td>Drop always-solved tasks and keep 10% of never-solved tasks</td>
+</tr>
+<tr>
+<td>Filtered data + floored reward</td>
+<td>Standard GRPO</td>
+<td>Same as the adapted reward</td>
+<td>8,192 tokens at <code>high</code> and 12,288 at <code>xhigh</code></td>
+<td>Same filtered data</td>
+</tr>
+<tr>
+<td>Dr. GRPO (J1)</td>
+<td>Mean-centered</td>
+<td>Group-relative penalty with weights 0.4 / 0.1 / 0.03, capped at 0.6</td>
+<td>25th percentile of passing rollouts</td>
+<td>Filtered data + 5% of always-solved tasks</td>
+</tr>
+<tr>
+<td>J1c</td>
+<td>Mean-centered</td>
+<td>Same as J1</td>
+<td>Same as J1</td>
+<td>Resume J1 from step 150 to 180 with 40% of always-solved tasks</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<h2>
+	<a id="final-results" href="#final-results" rel="nofollow">
+		
+	</a>
+	<span>
+		Final results
+	</span>
+</h2>
+<p>We compared the training signals with end-to-end evaluations in Pi to see how much each run shortened the model’s answers and whether it still solved the tasks.</p>
+<h3>
+	<a id="evaluation-setup" href="#evaluation-setup" rel="nofollow">
+		
+	</a>
+	<span>
+		Evaluation setup
+	</span>
+</h3>
+<p>We ran the candidate checkpoints and the base model through Pi on Terminal-Bench 2.1 (89 tasks, four hours per attempt) and the hard subset of SWE-bench Pro (51 tasks, two hours per attempt). Agent timeouts counted as failures. We ran three attempts per task at <code>low</code>, <code>high</code> and <code>xhigh</code> and report the mean solve rate (avg@3).</p>
+<p>We compared accuracy on tasks graded for both models. For the <a href="https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted#results">released checkpoint</a>, that covers 86 of 89 Terminal-Bench tasks and all 51 SWE-bench Pro tasks. For cost, we compared output tokens and tool calls per solved attempt on tasks both models solved at the same effort.</p>
+<h3>
+	<a id="training-signals" href="#training-signals" rel="nofollow">
+		
+	</a>
+	<span>
+		Training signals
+	</span>
+</h3>
+<p>The baseline’s outputs got shorter at every effort. Comparing steps 1–20 with steps 101–120, mean output tokens per rollout went from 8.9k to 6.7k at <code>low</code> (−25%), from 10.3k to 8.4k at <code>high</code> (−19%) and from 18.8k to 16.2k at <code>xhigh</code> (−14%). The efforts stayed in order. By step 150, however, the 10-step averages at <code>high</code> and <code>low</code> were 6.5k and 6.4k tokens. We wanted to check how that affected accuracy.</p>
+<p>Over the same period, the share of groups in which all rollouts got the same reward rose from 31% to 40%. Those groups contribute no gradient. In groups where every rollout passes but rewards still differ, dividing by the standard deviation can amplify small differences in length.</p>
+<p>Output lengths barely changed over the same two windows in the Dr. GRPO run (J1). They went from 7.9k to 7.6k at <code>low</code> and from 9.8k to 9.5k at <code>high</code>, and stayed at 16.0k at <code>xhigh</code>. The solve rate went from 56% to 57%. With mean-centering, our per-effort weights and a penalty that starts only above the group’s 25th percentile, there was little incentive left to shorten answers. Figure 5 shows how the two runs diverged.</p>
+
+
+<p><em><a href="https://huggingface.co/buckets/huggingface/harness-adapters-blog-assets/resolve/qwen4-harness-adapters/training-signals.png">Figure 5</a>. The curves show 10-step trailing averages for the baseline and J1. The vertical line marks step 140.</em></p>
+<h3>
+	<a id="best-checkpoint-of-each-run" href="#best-checkpoint-of-each-run" rel="nofollow">
+		
+	</a>
+	<span>
+		Best checkpoint of each run
+	</span>
+</h3>
+<p>Table 3 reports the change in avg@3 relative to the base model in percentage points, along with the mean percentage change in output tokens per solved attempt. The three scores for each benchmark follow the order <code>low</code> / <code>high</code> / <code>xhigh</code>.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Run and checkpoint</th>
+<th>Terminal-Bench 2.1</th>
+<th>SWE-bench Pro Hard</th>
+<th>Mean change in avg@3</th>
+<th>Output tokens</th>
+</tr>
+
+		</thead><tbody><tr>
+<td><strong>Baseline, step 140</strong></td>
+<td>−4.5 / +1.4 / +1.6</td>
+<td>−1.0 / 0.0 / 0.0</td>
+<td><strong>−0.4</strong></td>
+<td><strong>−19%</strong></td>
+</tr>
+<tr>
+<td>Filtered data + adapted reward, step 150</td>
+<td>+5.2 / +3.3 / −0.2</td>
+<td>+7.2 / +5.9 / −3.9</td>
+<td>+2.9</td>
+<td>−7%</td>
+</tr>
+<tr>
+<td>Filtered data + floored reward, step 100</td>
+<td>−0.8 / +1.4 / −0.6</td>
+<td>+3.9 / +4.6 / +1.6</td>
+<td>+1.7</td>
+<td>−6%</td>
+</tr>
+<tr>
+<td>J1c, step 180</td>
+<td>0.0 / +5.2 / +2.4</td>
+<td>+2.9 / +1.3 / −2.9</td>
+<td>+1.5</td>
+<td>−5%</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>The runs that did best on accuracy saved the fewest tokens. Filtering out always-solved tasks, putting a floor under the penalty and dropping the standard deviation from the denominator all weakened the length signal. These runs gained a few points at <code>low</code> and <code>high</code> on SWE-bench Pro but cut output tokens by only 5–7%.</p>
+<p>At <code>xhigh</code>, all runs stayed within about four points of the base model. The baseline at step 140 was the only checkpoint in Table 3 that used fewer output tokens and made fewer tool calls than the base model in all six settings.</p>
+<h3>
+	<a id="why-we-chose-step-140" href="#why-we-chose-step-140" rel="nofollow">
+		
+	</a>
+	<span>
+		Why we chose step 140
+	</span>
+</h3>
+<p>Table 4 shows how the trade-off between accuracy and output length changed over the baseline run.</p>
+<div>
+	<table>
+		<thead><tr>
+<th>Baseline checkpoint</th>
+<th>Mean change in avg@3 (points)</th>
+<th>Output tokens per solved attempt</th>
+</tr>
+
+		</thead><tbody><tr>
+<td>Step 100</td>
+<td>+0.7</td>
+<td>−12%</td>
+</tr>
+<tr>
+<td>Step 120</td>
+<td>−12.8</td>
+<td>−28%</td>
+</tr>
+<tr>
+<td><strong>Step 140</strong></td>
+<td><strong>−0.4</strong></td>
+<td><strong>−19%</strong></td>
+</tr>
+<tr>
+<td>Step 150</td>
+<td>−1.0 (Terminal-Bench at <code>low</code> only partly evaluated)</td>
+<td>About −21%</td>
+</tr>
+</tbody>
+	</table>
+</div>
+<p>At step 120, the model used 28% fewer output tokens per solved attempt than the base model, but its average score fell by 12.8 points. By step 140, the gap had narrowed to 0.4 points, and the model still used 19% fewer tokens. Step 150 saved slightly more, but its score on SWE-bench Pro at low effort was 7.8 points below the base model’s.</p>
+<p>We chose step 140 because it used fewer output tokens and made fewer tool calls per solved attempt than the base model at each reasoning level on both benchmarks. The 95% bootstrap interval for the difference in accuracy included zero in all six comparisons. The largest drop was on Terminal-Bench 2.1 at low effort (−4.5 points, 95% interval from −10.7 to +1.9).</p>
+<p>On tasks both models solved at the same effort, the <a href="https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted#results">final paired evaluation</a> showed 9–11% fewer output tokens per solved attempt on Terminal-Bench 2.1 and 19–33% fewer on SWE-bench Pro.</p>
+<p>Before release, we checked that the requests reached the intended model and the grades matched the trial logs. We found no evidence of answer leakage on SWE-bench Pro. On Terminal-Bench, both the base model and the adapted model looked up published solutions on a few tasks. Removing those tasks changed the results by less than one percentage point.</p>
+<h2>
+	<a id="conclusion" href="#conclusion" rel="nofollow">
+		
+	</a>
+	<span>
+		Conclusion
+	</span>
+</h2>
+<p>To train one Qwen4 adapter for all three reasoning levels, we ran the same RL tasks at each effort, computed the GRPO losses separately and averaged them.</p>
+<p>With our task mix and roughly 150 optimization steps, the simplest recipe gave us the best balance of accuracy and token savings. We suspect that consistently reducing output length required a strong enough length penalty. Keeping solved tasks in the mix, retaining the default GRPO normalization and applying the penalty from the first token all helped preserve that signal.</p>
+<p>Start with a simple baseline and test each change on end-to-end benchmarks. In our case, the training curves alone couldn’t tell us whether the model was still solving the same tasks. Comparing checkpoints at each reasoning level is how we chose <a href="https://huggingface.co/harness-hub/Qwen4-35B-A3B-pi-adapted">step 140</a>.</p>
+</div></div>
