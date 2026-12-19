@@ -12,6 +12,8 @@ html: 2026-12-16-rtings-discovers-tv-firmware-mentioning-their-name-used-to.html
 remote_preview:
   url: https://i.ytimg.com/vi/1Lka-hNXP74/hqdefault.jpg
   alt: Rtings discovers TV firmware mentioning their name, used to cheat during testing [video]
+extra:
+  duration_seconds: 696
 ---
 
 Article URL: [https://www.youtube.com/watch?v=1Lka-hNXP74](https://www.youtube.com/watch?v=1Lka-hNXP74)

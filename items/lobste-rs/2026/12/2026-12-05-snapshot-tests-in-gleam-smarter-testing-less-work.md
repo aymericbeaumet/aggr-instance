@@ -17,6 +17,8 @@ html: 2026-12-05-snapshot-tests-in-gleam-smarter-testing-less-work.html
 remote_preview:
   url: https://i.ytimg.com/vi/0eosFpn0ywo/hqdefault.jpg
   alt: 'Snapshot tests in Gleam: smarter testing, less work'
+extra:
+  duration_seconds: 1245
 ---
 
 [Comments](https://lobste.rs/s/xeds0u/snapshot_tests_gleam_smarter_testing)

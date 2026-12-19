@@ -10,6 +10,8 @@ html: 2026-11-11-link-vibecoding-in-plato-s-cave-ai-music-tech-and-star-trek.htm
 remote_preview:
   url: https://i.ytimg.com/vi/4NExTWq_wvk/hqdefault.jpg
   alt: 🔗 Vibecoding in Plato's Cave (AI, Music Tech, and Star Trek)
+extra:
+  duration_seconds: 2135
 ---
 
 i didn’t expect to be hearing oral arguments comparing AI to Plato’s Cave or the game in Star Trek but pretty much everything in this video resonated very strongly with me. and yes, it’s ostensibly about AI in music tech, but it applies to software engineering broadly IMO

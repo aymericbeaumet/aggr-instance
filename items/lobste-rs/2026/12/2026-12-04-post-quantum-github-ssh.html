@@ -1,1 +1,173 @@
-<p><a href="https://lobste.rs/s/xibh7v/post_quantum_github_ssh">Comments</a></p>
+<div id="readability-page-1" class="page"><p><a href="#nav-menu">Menu</a></p>
+
+
+
+
+
+
+  
+
+
+  
+  
+
+  <p>2026-12-04</p>
+
+
+
+
+
+<p>Tech is in a tizzy over the <a href="https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF">NSA Post-Quantum Cryptography (PQC) advisory</a> and Matthew “🤡” Prince’s <a href="https://officechai.com/ai/there-are-things-worse-than-cracking-rsa-2048-dont-underestimate-us-government-guidance-to-move-to-post-quantum-cryptography-cloudflare-ceo-matthew-prince/">now deleted vagueposting</a>.<br>
+But there does seem to be something “there” there unlike <a href="https://www.theverge.com/ai-artificial-intelligence/1048360/anthropic-seemed-poised-to-end-privacy-then-its-research-dropped">the big fat nothing burger Anthropic blundered into</a> literally earlier this week.</p>
+<p>Given how frustratingly few details our betters deign to share with the rest of us, <a href="https://words.filippo.io/nsa-advisory/">Filippo Valsorda has some analysis and details worth considering</a>. <em>Read it</em>. The world probably isn’t ending tomorrow, but it’s worth getting off Ed25519 sooner rather than later.</p>
+<p>If, like me, you have this bit in your <code>~/.gitconfig</code>, you likely interact with GitHub’s git server exclusively via SSH.</p>
+<div><pre><code data-language="ini">[url "git@github.com:"]
+    insteadOf = https://github.com/</code></pre></div>
+<p>This step-by-step guide helps you follow Filippo’s recommendations when interacting with GitHub SSH. There are two points of vulnerability here: <strong>key exchange</strong> and <strong>authentication</strong>.</p>
+<h2 id="vulnerability-checks">vulnerability checks</h2>
+<p>If you <em>don’t</em> see <code>mlkem…</code> or <code>sntrup…</code>, see <a href="https://bauer.codes/post/2026/12/post-quantum-github-ssh/#key-exchange">key exchange</a>.</p>
+<div><pre><code data-language="bash"># key exchange check
+ssh -v -o ControlPath=none -T git@github.com 2&gt;&amp;1 | grep "kex: algorithm"</code></pre></div>
+<p>If you see an Ed25519 key or an RSA key that is less than 3072, see <a href="https://bauer.codes/post/2026/12/post-quantum-github-ssh/#authentication">authentication</a>.</p>
+<div><pre><code data-language="bash"># auth check
+ssh -v -o ControlPath=none -T git@github.com 2&gt;&amp;1 | grep "Server accepts key"</code></pre></div>
+<p>Alternatively, check your publicly registered keys: <code>https://github.com/$GITHUB_USERNAME.keys</code></p>
+<h2 id="fixing">fixing</h2>
+<h3 id="key-exchange">key exchange</h3>
+<p>Neither OpenSSH 10.6 nor GitHub offers purely PQC options (ML-KEM/FIPS 203). But as of 2026-09-22, <a href="https://github.blog/changelog/2026-09-22-security-improvements-for-ssh/">GitHub offers mlkem768x25519-sha256</a>, a hybrid PQC scheme in line with the recent NSA advisory. Historically, the NSA have only recommended non-hybrids.</p>
+<p>Some systems force potentially vulnerable defaults in <code>/etc/ssh/crypto.conf</code>. If you can’t modify that yourself on a managed laptop, put the following config in <code>~/.ssh/config</code>.</p>
+<div><pre><code data-language="ini">Host github.com
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512</code></pre></div>
+<p>Yes, it’s <code>KexAlgorithms</code> as in “key exchange”.</p>
+
+<div>
+<p><span></span>Note</p><p>A previous version of this post incorrectly implied hybrid algorithms were less desirable than pure PQC algorithms. That is now corrected.</p></div>
+
+<h3 id="authentication">authentication</h3>
+<p>As of 2026-12-04, GitHub still suggests Ed25519 <a href="https://docs.github.com/en/authentication/connecting-to-github-with-ssh/generating-a-new-ssh-key-and-adding-it-to-the-ssh-agent#generating-a-new-ssh-key">when generating new auth keys</a>. That’s probably no longer a good idea, and GitHub doesn’t offer anything PQC for auth. The best we can do for now is use RSA-3072 or P-384.</p>
+<ol>
+<li>
+<p>Generate a new key</p>
+<div><pre><code data-language="bash">export GH_KEY="$HOME/.ssh/id_ecdsa_github"
+ssh-keygen -t ecdsa -b 384 -f "${GH_KEY}"
+
+# copy to clipboard on mac
+pbcopy &lt; "${GH_KEY}.pub"</code></pre></div>
+</li>
+<li>
+<p>Register your new public key as an authentication key at <a href="https://github.com/settings/keys">https://github.com/settings/keys</a></p>
+</li>
+<li>
+<p>Either move your old Ed25519 keys out of <code>~/.ssh</code> or add <code>IdentityFile</code> and <code>IdentitiesOnly</code> values to <code>~/.ssh/config</code> for GitHub.</p>
+<div><pre><code data-language="ini">Host github.com
+    KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+    IdentityFile ~/.ssh/id_ecdsa_github
+    IdentitiesOnly yes</code></pre></div>
+</li>
+</ol>
+<h3 id="verified-commits">verified commits</h3>
+<p>If you use <a href="https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification">SSH verified commits</a>:</p>
+<ol>
+<li>
+<p>Register your new public key as a signing key at <a href="https://github.com/settings/keys">https://github.com/settings/keys</a></p>
+</li>
+<li>
+<p>Update your signing key in <code>~/.gitconfig</code></p>
+<div><pre><code data-language="ini">[user]
+    signingkey = ~/.ssh/id_ecdsa_github.pub
+[gpg]
+    format = ssh
+[commit]
+    gpgsign = true</code></pre></div>
+</li>
+</ol>
+<h2 id="validation">validation</h2>
+<p>You’ll want to clean up any existing ControlPath connections and add your new key to your ssh agent for the new key to be effective for git operations.</p>
+<div><pre><code data-language="bash">export GH_KEY="$HOME/.ssh/id_ecdsa_github"
+ssh -O exit git@github.com # if you are using ControlPersist like I do
+ssh-add -D                 # if you are using an agent, drop old keys
+ssh-add "${GH_KEY}"        # add new key</code></pre></div>
+<p>Then run:</p>
+<div><pre><code data-language="bash">ssh -v -o ControlPath=none -T git@github.com 2&gt;&amp;1 \
+| tr -d '\r' \
+| awk -v b="$(ssh-keygen -lf "${GH_KEY}.pub" | cut -d' ' -f1)" '
+    /kex: algorithm:/ { k = $NF }
+    /Server accepts key/ { t = $6 }
+    END {
+        ok = (k ~ /^(mlkem|sntrup)/ &amp;&amp; ((t == "ECDSA" &amp;&amp; b &gt;= 384) || (t == "RSA" &amp;&amp; b &gt;= 3072)))
+        print (ok ? "PASS" : "FAIL"), "kex=" k, "auth=" t "-" b
+        exit !ok
+    }'</code></pre></div>
+<p>… prints <code>PASS kex=mlkem768x25519-sha256 auth=ECDSA-384</code> for me.</p>
+
+
+
+
+
+
+  <p><strong>Related tags:</strong></p>
+
+  <ul>
+
+  
+  
+  
+  <li><a href="https://bauer.codes/tags/howto">howto</a></li>
+  
+  
+
+  </ul>
+
+
+
+
+
+<i>email comments to <a href="mailto:paul@bauer.codes">paul@bauer.codes</a></i>
+<hr>
+<h2><a name="nav-menu" id="nav-menu"><strong>site menu</strong></a></h2>
+
+<ul>
+    
+    <li>
+      <a href="https://bauer.codes/">
+      
+      home
+      </a>
+    </li>
+    
+    <li>
+      <a href="https://bauer.codes/post/">
+      
+      posts
+      </a>
+    </li>
+    
+    <li>
+      <a href="https://bauer.codes/notes/">
+      
+      notes
+      </a>
+    </li>
+    
+    <li>
+      <a href="https://bauer.codes/tags/">
+      
+      tags
+      </a>
+    </li>
+    
+    <li>
+      <a href="https://bauer.codes/index.xml">
+      
+      rss
+      </a>
+    </li>
+    
+</ul>
+
+<p><a href="#">Back to top</a></p>
+
+        
+    
+
+</div>
