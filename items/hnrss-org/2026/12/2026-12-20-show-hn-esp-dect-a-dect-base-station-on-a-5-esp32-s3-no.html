@@ -1,0 +1,404 @@
+<div id="readability-page-1" class="page"><div data-hpc="true" containertiming="hpc"><article itemprop="text"><p dir="auto">
+  <a target="_blank" rel="noopener noreferrer" href="https://github.com/ESP-DECT/esp-dect/blob/main/docs/logo.svg"><img src="https://github.com/ESP-DECT/esp-dect/raw/main/docs/logo.svg" alt="A cordless phone whose screen reads ESP-DECT" width="90"></a>
+</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">ESP-DECT: a DECT base station on a $5 ESP32-S3</h2><a id="user-content-esp-dect-a-dect-base-station-on-a-5-esp32-s3" aria-label="Permalink: ESP-DECT: a DECT base station on a $5 ESP32-S3" href="#esp-dect-a-dect-base-station-on-a-5-esp32-s3"></a></p>
+<p dir="auto"><b>No DECT chip. No extra radio. A real cordless phone, real calls.</b></p>
+<p dir="auto">The ESP32-S3's Wi-Fi radio is driven as a software defined radio and retuned to the DECT band. An ordinary GAP
+handset (a cordless phone) registers to it and makes calls, and a bridge on a PC routes those calls to an echo
+test, internet radio, Home Assistant Assist or a SIP account.</p>
+<div dir="auto"><p dir="auto">Note</p><p dir="auto"><strong>Built with LLMs.</strong> Most of the code and documentation here was written by LLM coding agents (Claude Code and
+OpenAI Codex) under human direction, and then tested on the hardware listed below. Expect rough edges, and read
+the code before you rely on it, especially before you transmit.</p>
+</div>
+<div dir="auto"><p dir="auto">Warning</p><p dir="auto"><strong>This radio is not type-approved for DECT.</strong> It is an experiment, and it transmits in a licensed band. See the
+<a href="#regulatory-note">regulatory note</a> before you run it.</p>
+</div>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Status</h2><a id="user-content-status" aria-label="Permalink: Status" href="#status"></a></p>
+<p dir="auto">✅ confirmed on the tested hardware · 🧪 implemented, partly tested or untested · ❌ not yet</p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Registration: PIN (default <code>0000</code>), DSAA key allocation and authentication, location registration</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Calls from the handset, release from either side</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Two-way audio: G.726 32 kbit/s</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Keypad digits during a call (dialling, DTMF to services)</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Calls to the handset: paging, ringing, caller number on the screen</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Caller <em>name</em>: the A415 ignores the name field, so the bridge puts the name in the number field</td>
+<td>✅ (workaround)</td>
+</tr>
+<tr>
+<td>Text on the handset's display during a call</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>The handset's "base station" menu opening a menu on its screen</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Services: echo, test tone, internet radio streams</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>Home Assistant Assist (speech to text, agent, text to speech), entity menus, service calls</td>
+<td>✅ optional</td>
+</tr>
+<tr>
+<td>Spoken menus (IVR)</td>
+<td>🧪</td>
+</tr>
+<tr>
+<td>HTTP API: ring the handset (e.g. as a doorbell), play, say, display</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>SIP: registration, outgoing calls from the handset with audio both ways</td>
+<td>✅</td>
+</tr>
+<tr>
+<td>SIP: incoming calls ring and connect, but audio doesn't work yet with every caller</td>
+<td>🧪</td>
+</tr>
+<tr>
+<td>Gigaset extensions: standby text, clock, vendor display (see <a href="https://github.com/ESP-DECT/esp-dect/blob/main/docs/gigaset.md"><code>docs/gigaset.md</code></a>)</td>
+<td>🧪 A415 only</td>
+</tr>
+<tr>
+<td>More than one handset at a time</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>Call list, phonebook transfer to the handset</td>
+<td>❌</td>
+</tr>
+<tr>
+<td>US DECT 6.0 band (<code>band us</code>)</td>
+<td>🧪 never transmitted</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">Home Assistant and SIP are optional. Without them, calls without digits go to the echo test.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Tested hardware</h2><a id="user-content-tested-hardware" aria-label="Permalink: Tested hardware" href="#tested-hardware"></a></p>
+<p dir="auto">So far it has only been tested with one setup:</p>
+<ul dir="auto">
+<li><strong>ESP32-S3:</strong> an M5Stamp S3, with its PCB antenna, on the native USB port.</li>
+<li><strong>Handset:</strong> a Gigaset A415 (GAP), EU band.</li>
+<li><strong>PC:</strong> Linux, ESP-IDF v6.1-dev.</li>
+<li><strong>For debugging:</strong> a HackRF One, receive only.</li>
+</ul>
+<p dir="auto">At the lowest TX gain, the range was 5 to 10 m, depending on walls and other obstacles.</p>
+<p dir="auto">Other ESP32-S3 boards should work, as long as their native USB port (USB-Serial-JTAG) is wired to a connector.
+Range and crystal accuracy will differ: Wi-Fi antennas are tuned for 2.4 GHz, not 1.9 GHz, and every crystal has
+its own offset (see <a href="#2-set-the-clock-offset">step 2</a>). Other GAP handsets should work for calls; the display
+features are partly Gigaset-specific. Reports from other boards and handsets are welcome, working or not.</p>
+<p dir="auto">The original ESP32 and the ESP32-C series have different radios and are not supported.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">What you need</h2><a id="user-content-what-you-need" aria-label="Permalink: What you need" href="#what-you-need"></a></p>
+<ul dir="auto">
+<li>An ESP32-S3 board with native USB and at least 4 MB of flash.</li>
+<li>A GAP (or CAT-iq) DECT handset that you can register to a new base. Most DECT cordless phones are GAP.</li>
+<li>A Linux PC with Python 3, <code>numpy</code>, <code>pyserial</code>, <code>make</code>, a C compiler, and <code>ffmpeg</code> (for radio streams and speech).</li>
+<li><a href="https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/get-started/" rel="nofollow">ESP-IDF</a> 6.1 or newer.</li>
+<li>Optional: an SDR that receives 1.88 to 1.90 GHz (a HackRF, for example), to see what the base sends. RTL-SDR
+sticks usually don't reach that high.</li>
+<li>Optional: Home Assistant with Assist, and a SIP account.</li>
+</ul>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Quick start</h2><a id="user-content-quick-start" aria-label="Permalink: Quick start" href="#quick-start"></a></p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">1. Build and flash</h3><a id="user-content-1-build-and-flash" aria-label="Permalink: 1. Build and flash" href="#1-build-and-flash"></a></p>
+<div dir="auto" data-snippet-clipboard-copy-content="git clone https://github.com/gianklug/esp-dect &amp;&amp; cd esp-dect
+pip install numpy pyserial
+make -C host test                          # the stack and bridge tests, on the PC
+
+source $IDF_PATH/export.sh                 # ESP-IDF 6.1+
+cd firmware/dect_scan
+idf.py set-target esp32s3
+idf.py build flash                         # over the S3's native USB; add -p /dev/ttyACM0 if it isn't found
+cd ../.."><pre><code data-language="shell">git clone https://github.com/gianklug/esp-dect &amp;&amp; cd esp-dect
+pip install numpy pyserial
+make -C host test                          # the stack and bridge tests, on the PC
+
+source $IDF_PATH/export.sh                 # ESP-IDF 6.1+
+cd firmware/dect_scan
+idf.py set-target esp32s3
+idf.py build flash                         # over the S3's native USB; add -p /dev/ttyACM0 if it isn't found
+cd ../..</code></pre></div>
+<p dir="auto">Use a new shell (without ESP-IDF's environment) for the bridge: ESP-IDF's Python usually lacks <code>numpy</code>.</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">2. Set the clock offset</h3><a id="user-content-2-set-the-clock-offset" aria-label="Permalink: 2. Set the clock offset" href="#2-set-the-clock-offset"></a></p>
+<p dir="auto">A DECT handset only locks to a base whose clock is within a few ppm. The ESP32-S3's crystal is often further off
+than that, so the firmware corrects it in software, in ppb (parts per billion). The tested board needed
+<code>+13000</code>; yours will be different. There are three ways to find the value:</p>
+<ul dir="auto">
+<li><strong>From a DECT base nearby</strong> (best, and receive only): <code>python3 tools/esp_cmd.py -t60 scan xtal</code> measures the
+offset against that base and prints the value (<code>xtal: 0 -&gt; N ppb</code>).</li>
+<li><strong>With an SDR:</strong> run <code>tools/beacon_watch.sh 30</code> and read the <code>cfo</code> column of the ESP's own beacon packets.
+At 1.9 GHz, 1 kHz is about 530 ppb. This is only as accurate as the SDR's own clock.</li>
+<li><strong>By trying:</strong> if the handset never sees the base, try <code>--ppb</code> in steps of about 5000, both positive and
+negative, from -30000 to 30000.</li>
+</ul>
+<p dir="auto">Save the value in <code>state/bridge.env</code>, so the bridge always uses it:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="mkdir -p state &amp;&amp; echo &quot;DECT_PPB=13000&quot; &gt;&gt; state/bridge.env"><pre><code data-language="shell">mkdir -p state &amp;&amp; echo "DECT_PPB=13000" &gt;&gt; state/bridge.env</code></pre></div>
+<p dir="auto"><h3 tabindex="-1" dir="auto">3. Register the handset</h3><a id="user-content-3-register-the-handset" aria-label="Permalink: 3. Register the handset" href="#3-register-the-handset"></a></p>
+<p dir="auto">Run the base station with registration open:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="python3 host/dect_bridge.py --open --minutes 10"><pre><code data-language="shell">python3 host/dect_bridge.py --open --minutes 10</code></pre></div>
+<p dir="auto">Then register from the handset's menu (on Gigasets: <em>Register handset</em>, under the registration settings), with PIN
+<code>0000</code>. Both sides keep the registration (the ESP stores the key in its flash), so later runs don't need <code>--open</code>:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="python3 host/dect_bridge.py --minutes 30"><pre><code data-language="shell">python3 host/dect_bridge.py --minutes 30</code></pre></div>
+<p dir="auto"><h3 tabindex="-1" dir="auto">4. Make a call</h3><a id="user-content-4-make-a-call" aria-label="Permalink: 4. Make a call" href="#4-make-a-call"></a></p>
+<p dir="auto">Press call and dial <code>1</code> (echo: you hear yourself) or <code>2</code> (a test tone). The ESP only transmits while the bridge
+runs, and stops 10 s after the bridge goes away.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Test setup notes</h2><a id="user-content-test-setup-notes" aria-label="Permalink: Test setup notes" href="#test-setup-notes"></a></p>
+<ul dir="auto">
+<li><strong>Start with low power and a short range.</strong> The default TX gain (<code>--gain 8</code>) is the lowest step. Keep the handset
+within a few metres at first.</li>
+<li><strong>A registration that hangs</strong> ("Registering" on the handset, then a fallback), or a handset that never shows the
+base, usually means a clock or range problem: check <a href="#2-set-the-clock-offset">the clock offset</a> and move closer.</li>
+<li><strong>See what goes out.</strong> With a HackRF, <code>tools/beacon_watch.sh 60</code> runs the beacon and decodes what's on air,
+including the handset's replies. <code>host/dect_file</code> (<code>make -C host dect_file</code>) decodes any <code>hackrf_transfer</code>
+capture.</li>
+<li><strong>Logs.</strong> The bridge prints the important events and writes everything, including the SIP messages, to
+<code>state/bridge.log</code>. <code>-v</code> also prints every ESP log line.</li>
+<li><strong>One program on the serial port.</strong> Stop the bridge before you use <code>tools/esp_cmd.py</code> or flash.</li>
+<li><strong>USB.</strong> Resetting the ESP re-enumerates its USB device. If a USB hub or controller misbehaves when that
+happens, plug the board into a port of its own.</li>
+</ul>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Configuration</h2><a id="user-content-configuration" aria-label="Permalink: Configuration" href="#configuration"></a></p>
+<p dir="auto">Everything local lives in <code>state/</code>, which is not in git: handset keys, settings, your dial plan, the log.</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">Dial plan</h3><a id="user-content-dial-plan" aria-label="Permalink: Dial plan" href="#dial-plan"></a></p>
+<p dir="auto"><code>host/dialplan.json</code> holds the defaults; your own numbers go in <code>state/dialplan.json</code>, in the same format, on top.
+The plan is re-read on every call. <a href="https://github.com/ESP-DECT/esp-dect/blob/main/host/dialplan.example.json"><code>host/dialplan.example.json</code></a> shows the other entry
+types.</p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Dial</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>nothing, or <code>0</code></td>
+<td>Home Assistant Assist if configured, else echo</td>
+</tr>
+<tr>
+<td><code>1</code></td>
+<td>echo</td>
+</tr>
+<tr>
+<td><code>2</code></td>
+<td>test tone</td>
+</tr>
+<tr>
+<td>the handset's base station menu</td>
+<td>a menu on the screen (<code>#</code> next, a digit picks, <code>*</code> back)</td>
+</tr>
+<tr>
+<td>anything else</td>
+<td>the SIP account if configured, else a busy tone</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">Entry types: <code>assist</code>, <code>echo</code>, <code>tone</code>, <code>stream</code> (URL, <code>.m3u</code> or <code>.pls</code>), <code>say</code>, <code>menu</code> (spoken), <code>entities</code> (a
+Home Assistant domain as a menu), <code>service</code> (a Home Assistant service call), <code>screen</code> (a menu on the display) and
+<code>sip</code>. The full list is in <a href="https://github.com/ESP-DECT/esp-dect/blob/main/host/dectbridge/dialplan.py"><code>host/dectbridge/dialplan.py</code></a>.</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">Home Assistant (optional)</h3><a id="user-content-home-assistant-optional" aria-label="Permalink: Home Assistant (optional)" href="#home-assistant-optional"></a></p>
+<p dir="auto">Put these in <code>state/hass.env</code>, or in the environment:</p>
+<div data-snippet-clipboard-copy-content="HASS_URL=http://homeassistant.local:8123
+HASS_TOKEN=&lt;long-lived access token&gt;
+HASS_STT=stt.faster_whisper
+HASS_TTS=tts.piper
+HASS_AGENTS=conversation.home_assistant      # comma list: the next agent is tried when no intent matches
+HASS_LANG=en"><pre><code>HASS_URL=http://homeassistant.local:8123
+HASS_TOKEN=&lt;long-lived access token&gt;
+HASS_STT=stt.faster_whisper
+HASS_TTS=tts.piper
+HASS_AGENTS=conversation.home_assistant      # comma list: the next agent is tried when no intent matches
+HASS_LANG=en
+</code></pre></div>
+<p dir="auto">In an Assist call, <code>#</code> sends the request at once and <code>*</code> skips the answer.</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">SIP (optional)</h3><a id="user-content-sip-optional" aria-label="Permalink: SIP (optional)" href="#sip-optional"></a></p>
+<div dir="auto"><p dir="auto">Important</p><p dir="auto">Two-way SIP isn't finished. Outgoing calls work. Incoming calls ring and connect, but audio doesn't flow with
+every caller yet.</p>
+</div>
+<p dir="auto">One account, in <code>state/sip.env</code>:</p>
+<div data-snippet-clipboard-copy-content="SIP_SERVER=sip.example.org
+SIP_USER=1001
+SIP_PASSWORD=...
+# optional: SIP_AUTH_USER, SIP_DOMAIN, SIP_PORT, SIP_FAMILY=4|6, SIP_IDLE_NAME, SIP_EXPIRES"><pre><code>SIP_SERVER=sip.example.org
+SIP_USER=1001
+SIP_PASSWORD=...
+# optional: SIP_AUTH_USER, SIP_DOMAIN, SIP_PORT, SIP_FAMILY=4|6, SIP_IDLE_NAME, SIP_EXPIRES
+</code></pre></div>
+<p dir="auto">Calls to the account ring the handset, with the caller's name or number. Numbers that aren't in the dial plan go
+out through the account:</p>
+<ul dir="auto">
+<li>If you dial before pressing call, the number goes out at once.</li>
+<li>If you type it during the call, it goes out 3 s after the last key, or at once with <code>#</code>.</li>
+</ul>
+<p dir="auto">The user agent is the bridge's own (no SIP library): UDP with digest authentication, and G.711 A-law or mu-law
+audio. Keys go out as RFC 4733 DTMF. It uses IPv6 when there is a route, else IPv4 behind NAT. On Gigaset
+handsets, the account's user name (or <code>SIP_IDLE_NAME</code>) becomes the standby text.</p>
+<p dir="auto"><h3 tabindex="-1" dir="auto">HTTP API</h3><a id="user-content-http-api" aria-label="Permalink: HTTP API" href="#http-api"></a></p>
+<p dir="auto"><code>--http 8765</code> starts it. It listens on 127.0.0.1 unless you pass <code>--http-bind 0.0.0.0</code>. If you open it to the
+network, set <code>BRIDGE_TOKEN</code> in <code>state/bridge.env</code>; every request then needs <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Request</th>
+<th>Does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /status</code></td>
+<td>state (<code>idle</code>, <code>paging</code>, <code>ringing</code>, <code>call</code>), number, service, call time, SIP registration</td>
+</tr>
+<tr>
+<td><code>GET /events?since=ID</code></td>
+<td>what happened since event ID: keys, calls, messages from the handset</td>
+</tr>
+<tr>
+<td><code>POST /ring {"number", "name", "service"}</code></td>
+<td>ring the handset; <code>service</code> (a dial plan number or entry) runs when answered</td>
+</tr>
+<tr>
+<td><code>POST /hangup</code></td>
+<td>end the call</td>
+</tr>
+<tr>
+<td><code>POST /play {"number"}</code> or <code>{"entry"}</code></td>
+<td>run a dial plan entry in the current call</td>
+</tr>
+<tr>
+<td><code>POST /say {"text"}</code></td>
+<td>speak in the current call (needs Home Assistant's TTS)</td>
+</tr>
+<tr>
+<td><code>POST /display {"text"}</code></td>
+<td>text on the handset's screen in the current call (<code>\f</code> clears)</td>
+</tr>
+<tr>
+<td><code>POST /standby {"text"}</code></td>
+<td>the handset's standby text (Gigaset)</td>
+</tr>
+<tr>
+<td><code>POST /info {"hex"}</code>, <code>POST /nwk {"hex"}</code></td>
+<td>raw IEs or NWK messages to the handset, for experiments</td>
+</tr>
+<tr>
+<td><code>POST /gigaset/...</code></td>
+<td>Gigaset proprietary commands, see <a href="https://github.com/ESP-DECT/esp-dect/blob/main/docs/gigaset.md"><code>docs/gigaset.md</code></a></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">A doorbell in Home Assistant, for example:</p>
+<div dir="auto" data-snippet-clipboard-copy-content="rest_command:
+  dect_ring:
+    url: http://&lt;pc&gt;:8765/ring
+    method: post
+    content_type: application/json
+    payload: '{&quot;name&quot;: &quot;{{ name }}&quot;, &quot;service&quot;: {&quot;type&quot;: &quot;say&quot;, &quot;text&quot;: &quot;{{ text }}&quot;}}'"><pre><code data-language="yaml">rest_command:
+  dect_ring:
+    url: http://&lt;pc&gt;:8765/ring
+    method: post
+    content_type: application/json
+    payload: '{"name": "{{ name }}", "service": {"type": "say", "text": "{{ text }}"}}'</code></pre></div>
+<p dir="auto"><h2 tabindex="-1" dir="auto">How it works</h2><a id="user-content-how-it-works" aria-label="Permalink: How it works" href="#how-it-works"></a></p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>DECT needs</th>
+<th>The ESP32-S3 radio</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1880-1900 MHz (EU), 1920-1930 MHz (US DECT 6.0)</td>
+<td>tunes 100-6000 MHz in software; below 2210 MHz the PLL runs at 6/5 f behind a 5/6 divider, so DECT puts the VCO at 2256-2316 MHz</td>
+</tr>
+<tr>
+<td>GFSK, 1.152 Mbit/s, about 1.2 MHz wide</td>
+<td>RX 16 MS/s raw I/Q in 2.88 ms gapless spans; TX from a 40 MS/s DAC</td>
+</tr>
+<tr>
+<td>TDD: 10 ms frames, 24 slots of 417 µs</td>
+<td>half-duplex, TX started at an exact CPU cycle; a full slot packet (365 µs) fits one TX buffer</td>
+</tr>
+<tr>
+<td>base clock within a few ppm</td>
+<td>crystal correction in ppb</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p dir="auto">The ESP runs the time-critical parts: the MAC (beacon, bearers, scrambling, CRCs), the DLC (LAPC) and the NWK
+layer (mobility and call control, DSAA). Audio stays G.726 on the radio. Over USB, the ESP streams one audio frame
+per DECT frame to the PC and gets one back. The PC handles everything else.</p>
+<p dir="auto">The ESP's Wi-Fi radio is busy being the DECT radio, so all network traffic (Home Assistant, SIP, streams) goes
+through the PC.</p>
+<div data-snippet-clipboard-copy-content="components/dect_phy   the DECT stack in plain C, testable on the PC: GFSK, sync, A/B-field, CRCs, scrambling
+                      (dect_mac, dect_rx, dect_gfsk), LAPC (dect_dlc), MM/CC (dect_nwk), DSAA (dect_auth)
+components/esp_sdr    the radio driver (from NoModem, GPL-3.0)
+components/sdr_os     OS glue and USB console (from NoModem, AGPL-3.0)
+third_party/esp-sdr   upstream esp-sdr headers
+firmware/dect_scan    the firmware: console commands, beacon, the base station (fp_mac.c), the host link (hlink.c)
+host/                 PC side: stack tests (make test), capture decoder (dect_file), G.726 codec
+host/dectbridge/      the bridge: link (host link), ies, bridge (calls), services (audio), screen (display menus),
+                      dialplan, hass, sip, gigaset, http_api, cli; tests in host/test_bridge.py
+tools/                flash.sh, esp_cmd.py (console commands), esp_dump.py, beacon_watch.sh
+state/                local, not in git"><pre><code>components/dect_phy   the DECT stack in plain C, testable on the PC: GFSK, sync, A/B-field, CRCs, scrambling
+                      (dect_mac, dect_rx, dect_gfsk), LAPC (dect_dlc), MM/CC (dect_nwk), DSAA (dect_auth)
+components/esp_sdr    the radio driver (from NoModem, GPL-3.0)
+components/sdr_os     OS glue and USB console (from NoModem, AGPL-3.0)
+third_party/esp-sdr   upstream esp-sdr headers
+firmware/dect_scan    the firmware: console commands, beacon, the base station (fp_mac.c), the host link (hlink.c)
+host/                 PC side: stack tests (make test), capture decoder (dect_file), G.726 codec
+host/dectbridge/      the bridge: link (host link), ies, bridge (calls), services (audio), screen (display menus),
+                      dialplan, hass, sip, gigaset, http_api, cli; tests in host/test_bridge.py
+tools/                flash.sh, esp_cmd.py (console commands), esp_dump.py, beacon_watch.sh
+state/                local, not in git
+</code></pre></div>
+<p dir="auto"><h3 tabindex="-1" dir="auto">Console</h3><a id="user-content-console" aria-label="Permalink: Console" href="#console"></a></p>
+<p dir="auto"><code>tools/esp_cmd.py</code> runs commands on the ESP's console (with <code>-t</code> seconds to keep reading):</p>
+<div dir="auto" data-snippet-clipboard-copy-content="python3 tools/esp_cmd.py -t100 &quot;ppb 0&quot; &quot;fp 0 90 8 open&quot;    # base station alone for 90 s, test tone on calls"><pre><code data-language="shell">python3 tools/esp_cmd.py -t100 "ppb 0" "fp 0 90 8 open"    # base station alone for 90 s, test tone on calls</code></pre></div>
+<p dir="auto">Commands: <code>fp &lt;carrier&gt; &lt;seconds&gt; [txgain] [open] [nokey] [pin=NNNN] [audio=N] [host] [test|testrev]</code>, <code>keys</code>,
+<code>beacon</code>, <code>scan [n]</code>, <code>listen &lt;carrier&gt; [n]</code>, <code>raw &lt;carrier&gt;</code>, <code>dump</code>, <code>xtal</code>, <code>band eu|us</code>, <code>gain &lt;n|-1&gt;</code>,
+<code>ppb &lt;n&gt;</code>, <code>iq auto|normal|swapped</code>, <code>rxbench</code>, <code>rxbench32</code>, <code>authtest</code>, <code>reset</code>.</p>
+<p dir="auto">The host link (<a href="https://github.com/ESP-DECT/esp-dect/blob/main/firmware/dect_scan/main/hlink.h"><code>firmware/dect_scan/main/hlink.h</code></a>) uses binary frames
+<code>A5 5A type len payload</code>, mixed into the console text: audio, call events and commands.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Regulatory note</h2><a id="user-content-regulatory-note" aria-label="Permalink: Regulatory note" href="#regulatory-note"></a></p>
+<p dir="auto">DECT bands are licence-exempt only for type-approved DECT equipment. This board is not type-approved, and a Wi-Fi
+radio retuned to 1.9 GHz is not characterised for spurious emissions there. Running it may not be legal where you
+are, and you are responsible for that.</p>
+<ul dir="auto">
+<li>Keep transmit experiments at the lowest power step, at short range and for short sessions.</li>
+<li>Stay away from other people's DECT phones, hearing aids and medical equipment.</li>
+</ul>
+<p dir="auto">The firmware transmits only while <code>fp</code> or <code>beacon</code> runs.</p>
+<p dir="auto"><h2 tabindex="-1" dir="auto">Licence and credits</h2><a id="user-content-licence-and-credits" aria-label="Permalink: Licence and credits" href="#licence-and-credits"></a></p>
+<p dir="auto">AGPL-3.0-or-later as a whole. Per part:</p>
+<ul dir="auto">
+<li><code>sdr_os</code> is AGPL-3.0, from <a href="https://github.com/jonathanmuller/NoModem">NoModem</a> (<code>LICENSE.NoModem-AGPL</code>).</li>
+<li><code>esp_sdr</code> and <code>third_party/esp-sdr</code> are GPL-3.0, from NoModem and <a href="https://github.com/ESPARGOS/esp-sdr">ESPARGOS esp-sdr</a>.</li>
+<li>The DECT stack, firmware and host code are GPL-3.0-or-later or AGPL-3.0-or-later, as each file header says.</li>
+</ul>
+<p dir="auto">The DECT stack, DSAA and G.726 are written from the ETSI and ITU specifications. libdect
+served as a reference for behaviour only, and no code was copied from it.</p>
+</article></div></div>

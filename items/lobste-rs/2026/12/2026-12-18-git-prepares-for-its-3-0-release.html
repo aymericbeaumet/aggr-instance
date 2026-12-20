@@ -1,0 +1,234 @@
+<div id="readability-page-1" class="page"><p>
+
+<h2>[LWN subscriber-only content]</h2>
+</p><div><main>
+<blockquote>
+<div>
+<h3>Welcome to LWN.net</h3>
+<p>
+The following subscription-only content has been made available to you 
+by an LWN subscriber.  Thousands of subscribers depend on LWN for the 
+best news from the Linux and free software communities.  If you enjoy this 
+article, please consider <a href="https://lwn.net/subscribe/">subscribing to LWN</a>.  Thank you
+for visiting LWN.net!
+</p></div>
+</blockquote>
+
+<p>
+Junio C. Hamano
+<a href="https://lwn.net/ml/all/xmqq5wwv92uq.fsf%40gitster.g/">announced</a> the
+second release candidate for Git v2.98.0 on December&nbsp;15. The new version adds a
+number of new features, and includes a good amount of
+<a href="https://lwn.net/Articles/1094575/">
+preparatory work for
+version 3.0</a>, which has been planned for some time. That plan includes making
+SHA-256 hashes the default, a change that the ecosystem may not be ready for.
+</p>
+
+<p>
+Hamano intends to make one more release in the 2.x series: version 2.99, in April 2027.
+The project jumped directly from the 2.56 series
+to 2.98.0 as a way to signal that the 2.x series is nearing its end.
+The 2.99 series is planned to be a long-term-support release, for
+projects that are unable or unwilling to adopt the breaking changes that 3.0
+imposes. 3.0 is to be released at the same time as 2.99.
+</p>
+
+<h4>The ghost of SHA-256 future</h4>
+
+<p>
+The Git project has had
+<a href="https://git-scm.com/docs/hash-function-transition">
+plans to move away from SHA-1</a>
+since 2017. The motivation is the possibility
+of chosen-prefix
+hash collisions between commits. Since Git uses hashes for so many
+purposes internally, someone who can
+<a href="https://en.wikipedia.org/wiki/SHA-1#Birthday-Near-Collision_Attack_%E2%80%93_first_practical_chosen-prefix_attack">
+generate colliding SHA-1 hashes</a>
+could potentially cause problems for projects that use Git, such as allowing a commit with
+malicious content to be substituted for an innocuous commit that has already been reviewed.
+Some people, Git creator Linus Torvalds included, have
+<a href="https://lwn.net/Articles/898522/">
+expressed doubt</a> that this poses a
+real threat, given that creating a piece of malicious code that looks normal
+enough not to raise suspicions when viewing the code later and that has the same
+hash as an innocuous version is still a tricky prospect.
+</p>
+
+<p>
+<a href="https://sha-mbles.github.io/">
+Creating SHA-1 collisions</a> is still costly; creating two documents with
+attacker-controlled content and identical hashes requires
+somewhere around 2<sup>64</sup> attempts to produce one collision.
+Renting a cloud computer to perform
+that computation would require approximately $40,000 at the time of writing,
+although it can probably be done more cheaply with dedicated hardware or
+spot pricing. More than one collision may be needed to find a way to disguise a
+malicious commit, but that is well within the realm of possibility,
+so it makes sense to move away from SHA-1
+hashes when possible. Git already uses a modified version of SHA-1 that attempts
+to detect when an input has been modified to cause a collision, but that
+detection is not perfect, and the tool could still be vulnerable to new
+discoveries.
+</p>
+
+<p>
+Git has supported creating new repositories that use SHA-256 for many years:
+</p>
+
+<pre><code>    git init [repository] --object-format=sha256</code></pre>
+
+<p>
+Those repositories behave identically to SHA-1 repositories, with the exception
+that commit IDs are 64 hexadecimal digits rather than 40.
+The problem is lack of compatibility between the many existing Git repositories
+and those using the new format. A repository created with SHA-256 hashes
+cannot push to or pull from remote repositories using SHA-1. There is also no
+officially supported way to transition a repository in place, although moving
+all content from an old repository to a new repository is not difficult:
+</p>
+
+<pre><code>    git -C old-repo fast-export --all | git -C new-repo fast-import</code></pre>
+
+<p>
+There is planned support for better interoperability, with code to implement it
+<a href="https://lwn.net/ml/all/20261211145301.1583113-12-christian.couder@gmail.com/">
+actively under discussion</a>. In theory, Git should be
+able to add a translation table mapping the SHA-1 hash of objects in the
+repository to the corresponding SHA-256 hashes. Then, pushes and pulls between
+repositories with different formats could convert on the fly. The
+translation table would also allow users to continue referring to commits by
+their old SHA-1 hashes at the command line.
+</p>
+
+<p>
+Unfortunately, Git has accumulated a number of features over the years that make
+interoperability harder to implement—not for any theoretical reason, but just
+because there are additional corner cases. For example,
+<a href="https://git-scm.com/docs/git-submodule">
+Git submodules</a> are
+tracked by the commit ID of the checked-out commit, and store their commit
+objects in the object store of the parent repository. That means that, absent
+any upcoming support for mixed object stores, a repository and its submodules
+must be converted at the same time, and doing so will be recorded in the Git
+history as a change to the submodule.
+</p>
+
+<p>
+This is contrary to the idealized transition that the Git developers had planned
+on, which would have enabled each local repository to be transitioned seamlessly
+and independently.
+There is little doubt that the Git developers will be able to implement
+seamless interoperability; it is a question of whether they will be able to do
+so with sufficient time to test before the release of Git 3.0.
+</p>
+
+<h4>Features march on</h4>
+
+<p>
+The SHA-256 transition is not the only development happening in the Git project,
+however. There ongoing changes to the way that Git stores repository
+information, in the form of pluggable object
+stores, reference storage, and commit
+graphs. Git stores all of a repository's commits and associated data in an
+object store, typically in <code>.git/objects/</code>. The objects inside that store
+are pointed to by references (refs) corresponding to each branch and tag.
+This data represents the
+canonical history of the Git repository, but it can be inefficient to traverse.
+For example, finding the common ancestor of two commits requires walking up the object
+graph step by step, with each step involving a read from the object store.
+</p>
+
+<p>
+The new Git release provides an option called <code>extensions.objectStorage</code>
+that will allow users to configure Git to place the object store somewhere other
+than a set of files. Currently, only the traditional file-based backend is
+supported, but since the work was done by Patrick Steinhardt, who is employed at
+<a href="https://about.gitlab.com/">
+GitLab</a>, it seems reasonable to expect that further implementations might be
+forthcoming. A similar change to allow refs to be stored in either plain files
+or a dense, table-based format has been present since 2021. Steinhardt's
+<a href="https://lwn.net/Articles/1057561/">
+February 2026 FOSDEM talk</a> about the future of the Git project makes it clear
+that he believes Git's storage system needs to change in order to cope well with
+large files, among other things. He later
+<a href="https://www.youtube.com/watch?v=gbxCamrCt2o&amp;list=PLEVVgAZOU9P8&amp;index=16">
+gave a follow-up presentation</a>
+(video link) at Kernel Recipes about the 3.0 transition.
+</p>
+
+<p>
+To speed up common operations, Git has a separate data structure
+called the commit graph, which acts as a cache for efficiently answering
+questions about the relationship between different commits. This data is
+typically stored in <code>.git/objects/info/commit-graphs/</code>, alongside the
+object store. Steinhardt has also posted
+<a href="https://lwn.net/ml/all/20261209-pks-odb-pluggable-commit-graphs-v4-0-1ba9a154d865@pks.im/">
+patches</a> adding
+support for custom commit graph storage;
+each object-store backend may choose its own associated commit-graph backend.
+Those patches have not yet landed, but will probably do so soon.
+</p>
+
+<p>
+Steinhardt's work is broadly part of a larger push by Git maintainers to reduce
+the amount of global state used in Git, with an eye toward making it easier to
+use Git as a library. Other cleanup work has removed uses of global variables,
+reduced the duration and scope of held locks, and refactored some internal APIs
+in preparation to expose them as part of the library.
+</p>
+
+<h4>And all of the rest</h4>
+
+<p>
+Many smaller changes are included in Git v2.98.0 as well. The full
+list includes documentation improvements, a
+<a href="https://lwn.net/ml/all/bd5d9451-ac5a-4274-9a7a-57ae99864fe9@app.fastmail.com/">
+rewritten tutorial for new users</a> by Julia Evans, a
+new <code>git history squash</code> subcommand for rewriting history to squash
+multiple commits, more consistent command-line
+interfaces, and a new hook that runs before a server sends a status report to a
+client. Those features are surely welcome, and perhaps more likely to be noticed
+in day-to-day use of the tool, but are not as likely to cause headaches for Git
+repository hosts.
+</p>
+
+<p>
+Users wishing to experience the new features for
+themselves will likely have to build Git from source, but that is not a terribly
+complicated task. Many new features, such as the command-line improvements
+and the support for SHA-256 repositories, are enabled in all configurations. A handful of
+features require opting into breaking changes. To do so, build Git with:
+</p>
+
+<pre><code>    make WITH_BREAKING_CHANGES=YesPlease</code></pre>
+
+<p>
+A version of Git built with that option will default to SHA-256 for new
+repositories, use the new reftable format for storing refs, refuse to execute
+hooks from bare repositories contained inside other repositories, and remove two deprecated commands
+(<code>whatchanged</code> and <code>pack-redundant</code>) that are not
+planned for inclusion in Git 3.0. Some of the details of the reftable format
+were
+<a href="https://lwn.net/Articles/1094575/">
+previously covered in more detail</a>.
+</p>
+
+<p>
+With just a few releases left, Git 3.0 may be coming sooner than
+anticipated, and with it a difficult transition period for projects that rely on
+Git. LWN will be keeping an eye on the steps made toward seamless
+interoperability as the project progresses.
+</p><br clear="all">
+               <br clear="all">
+               <hr>
+            
+
+    
+
+    
+
+    
+
+</main></div></div>
