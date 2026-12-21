@@ -1,0 +1,185 @@
+<div id="readability-page-1" class="page"><div><hr><blockquote><p>Mom, can we have <strong>protobuf</strong> ?</p><p>No. There is protobuf at home.</p><p>protobuf at home:</p></blockquote><div><pre><code data-language="c"> 1typedef struct [[proto::request("lobby.create")]] {
+ 2  STR_Owned display_name;
+ 3  STR_Owned password;
+ 4  Uint8     max_players;
+ 5} PROTO_LobbyCreateClientRequest;
+ 6
+ 7typedef struct [[proto::response("lobby.create")]] {
+ 8  Uint64 lobby_id;
+ 9} PROTO_LobbyCreateServerResponse;
+10
+11typedef struct [[proto::request("lobby.list")]] {
+12  STR_Owned filter;
+13} PROTO_LobbyListClientRequest;
+14
+15typedef struct [[proto::response("lobby.list")]] {
+16  struct [[proto::array]] {
+17    [[proto::items]] struct {
+18      Uint64    id;
+19      STR_Owned display_name;
+20      Uint8     max_players;
+21    } *items;
+22
+23    [[proto::count]] Uint32 count;
+24  } lobbies;
+25} PROTO_LobbyListServerResponse;
+26
+27typedef struct [[proto::request("lobby.join")]] {
+28  Uint64    lobby_id;
+29  STR_Owned password;
+30} PROTO_LobbyJoinClientRequest;
+31
+32typedef struct [[proto::response("lobby.join")]] {
+33  bool success;
+34} PROTO_LobbyJoinServerResponse;
+35
+36typedef struct [[proto::request("lobby.leave")]] {
+37  Uint64 lobby_id;
+38} PROTO_LobbyLeaveClientRequest;
+39
+40typedef struct [[proto::response("lobby.leave")]] {
+41  bool success;
+42} PROTO_LobbyLeaveServerResponse;</code></pre></div><hr><h2 id="a-project-resurrected-from-the-dead">A project resurrected from the dead</h2><p>Remember <a href="https://linkdd.github.io/blog/lists/warmonger-dynasty/">Warmonger Dynasty</a>? No? That’s normal,
+I haven’t worked on it in years.</p><p>Long story short, I love Sid Meier’s Civilization, I love Age of Empires, and I
+love the Total War series (especially their Warhammer opus). And I wanted to
+make my own.</p><p>I started working with Unity, then got down the usual rabbit hole:</p><p><img src="https://linkdd.github.io/blog/img/image-b8j6qe.jpg" alt="I wanna make my own engine"></p><p>At the time, my choice fell on C++ and SDL.</p><p>I then experimented with map generation: Perlin Noise, Voronoi, Wave Function
+Collapse, Cellular Automatons, etc. All of them led to unsatisfying results, so
+I ended up just playing <strong>one more turn</strong> of Civ6, aaaaand we’re 3 years later.</p><p>The game was supposed to be multiplayer, and I did wrote some naive network
+code, using <code>nlohmann::json</code> as the (de)serializer for the network messages.</p><p>Few weeks ago, I was once again experimenting with map generation, I’ll keep the
+details for a future article (seeing how active I am on my blog, see you in a
+decade), and got to this nice result:</p><p><img src="https://linkdd.github.io/blog/img/image-bf647f0d5d10ac5b11dc5a3cf95920840e3ce9df.png" alt="Sample map generation result"></p><p>Perfect occasion to resurrect this project from the dead, right?</p><hr><h2 id="we-need-to-go-deeper">We need to go deeper</h2><p>Obviously, in the meantime, I got C++ fatigue, and rewrote my engine
+“Trollworks” in <strong>C23</strong>. The rabbit hole is never deep enough.</p><p>It’s based on SDL3, and its ecosystem. Its design is inspired by the lessons of
+<a href="https://nullprogram.com">nullprogram.com</a>, which means:</p><ul><li>an allocator interface to make my code generic over the allocation strategy</li><li>arenas to make lifetime management easier</li><li>owned strings (both <code>NUL</code> terminated and sized) and string views</li><li>delegate memory management and allocations to the caller</li></ul><p>To keep codestyle consistent, I decided to follow the naming conventions of SDL3
+and its ecosystem: <code>NS_PascalCase(...)</code>. Ugly, verbose, but greppable.</p><p>I was also trying to avoid dependencies beyond SDL and ImGui as much as
+possible. This means:</p><ul><li>i wrote my own JSON parser</li><li>i wrote my own Math library</li><li>i wrote my own WaveFront (OBJ/MTL) parser</li><li>…</li></ul><p>For the network code, I wrote a simplified version of <strong>msgpack</strong> that I call
+<strong>simplepack</strong> (it’s mostly the same but with no extension support, only 64 bits
+integer and float sizes, strings and binaries are the same thing).</p><p>The idea was then to define structures in C for the network messages, and write
+the (de)serialization code, and then send this over the wire. Simple, easy, job
+done.</p><p><img src="https://linkdd.github.io/blog/img/image-nwm3kzzp1og51.jpg" alt="Or is it?"></p><hr><h2 id="mom-can-we-have-protobuf">Mom, can we have protobuf?</h2><p>For those who don’t know, <strong>Protocol Buffers</strong> is a data specification language
+that can be used to generate (de)serialization code in many languages (C++, Go,
+Python, …).</p><p>But I already have C data structures that represent my network messages, surely
+I don’t need yet another language to describe what I already have? Can’t I just
+parse my C header file and generate the code myself?</p><p>Of course I can!</p><p>On the wire, each messages is laid out like this:</p><div><pre><code data-language="text">1[uint32:   total message size                             ]
+2[uint64:   message unique type id                         ]
+3[uint8[]:  ... message payload encoded with simplepack ...]</code></pre></div><p>On the receiving end:</p><ul><li>read 4 bytes, this is the allocation size for the whole message</li><li>read message into newly allocated buffer</li><li>8 first bytes of the buffer are the message unique type id</li><li>call the corresponding deserializer function</li><li>call the message handler</li></ul><p><strong>NB:</strong> For security reasons, client messages are capped at 256 bytes, and
+server messages at 16MB (I will probably lower that number once I know how much
+space a map actually takes). The server is capped at 10k clients maximum, that’s
+2.5MB maximum allocated if all 10k clients are malicious and try to DDoS me.</p><p><strong>NB2:</strong> Why 10k clients max? Age of Empires 2 has around 20k concurrent
+players. If I’m half as successful as Age of Empires 2, I’m happy. That is, if
+I every finish and release this game, of course (I’ll probably be dead before).</p><p>So now, all I need is the actual (de)serialization code. And I’m lazy, I don’t
+want to write it myself. I’ll generate it.</p><hr><h2 id="we-have-protobuf-at-home">We have protobuf at home</h2><p><em>It’s the title of the article!</em></p><p>Each message must be uniquely identified by a 64 bits identifier. A simple
+<a href="https://en.wikipedia.org/wiki/Fowler%E2%80%93Noll%E2%80%93Vo_hash_function">FNV-1a</a>
+hash function can do the trick, but the generator has to check that there is no
+collisions.</p><p>Each message structure will be annotated with a name, the generator will hash it
+and generate the constant for it.</p><p>C23 introduced a new syntax for
+<a href="https://en.cppreference.com/c/language/attributes">attributes</a>:</p><div><pre><code data-language="c">1// before
+2struct foo __attribute__(/* ... */) { /* ... */ };
+3
+4// after
+5struct foo [[/* ... */]] { /* ... */ };</code></pre></div><p>The difference is not only syntactic, the standard defines 2 types of
+attributes:</p><ul><li><strong>standard attributes:</strong> <code>maybe_unused</code>, <code>noreturn</code>, …</li><li><strong>implementation defined attributes:</strong> <code>prefix::name</code>, like <code>gnu::hot</code>, <code>gnu::const</code>, …</li></ul><p>Without <code>prefix::</code>? This is reserved by the standard. With <code>prefix::</code>, this is
+defined by the implementation. And the standard mandates that unknown attributes
+are to be ignored without causing an error.</p><p><strong>PERFECT!</strong> This means I can introduce my own attributes (I’ll just have
+to turn off warnings with <code>-Wno-unknown-attributes</code>).</p><p>I’ll have an attribute to define a request, and one to define a response:</p><div><pre><code data-language="c">1typedef struct [[proto::request("mymessage")]] {
+2  // ...
+3} MyRequest;
+4
+5typedef struct [[proto::response("mymessage")]] {
+6  // ...
+7} MyResponse;</code></pre></div><p>The generator will check that for every request, there is a response with the
+same type identifier.</p><p>Structures are serialized as maps within <strong>simplepack</strong>. For arrays, I need more
+attributes:</p><div><pre><code data-language="c"> 1// this structure will be serialized as an array
+ 2struct [[proto::array]] {
+ 3  // this field determines the size of the array
+ 4  // it MUST be Uint32, otherwise the generator rejects it
+ 5  // simplepack uses Uint32 to encode array length
+ 6  [[proto::count]] Uint32 length;
+ 7
+ 8  // this field contains the items to serialize in the array
+ 9  [[proto::items]] T *items;
+10};</code></pre></div><p>The generator is written in Python, it uses
+<a href="https://tree-sitter.github.io/tree-sitter/">Tree Sitter</a> to parse the header
+and extract the annotated structures.</p><p><strong>NB:</strong> I first have to use a regex to turn the <code>[[...]]</code> syntax back to
+<code>__attribute__(...)</code> because Tree Sitter is not yet fully compliant with C23.</p><p>Then, I use the Jinja2 templating engine to render the (de)serialization code.</p><hr><h2 id="its-show-time">It’s show time!</h2><p>Given the following structure:</p><div><pre><code data-language="c">1typedef struct [[proto::request("lobby.create")]] {
+2  STR_Owned display_name;
+3  STR_Owned password;
+4  Uint8     max_players;
+5} PROTO_LobbyCreateClientRequest;</code></pre></div><p>The generator creates the following type identifier:</p><div><pre><code data-language="c">1[[maybe_unused]] static constexpr Uint64 PROTO_LOBBY_CREATE_TYPEID = 1001069623663073221ULL;</code></pre></div><p>The following serializer:</p><div><pre><code data-language="c"> 1static STR_Owned PROTO_SerializeLobbyCreateClientRequest(
+ 2  TW_Allocator a,
+ 3  const PROTO_LobbyCreateClientRequest *self
+ 4) {
+ 5  SPACK_Builder b;
+ 6  SPACK_InitBuilder(&amp;b, a);
+ 7
+ 8  SPACK_AddUint64(&amp;b, PROTO_LOBBY_CREATE_TYPEID);
+ 9
+10  SPACK_BeginMap(&amp;b);
+11    SPACK_AddString(&amp;b, STR_CreateViewFromLiteral("display_name"));
+12    SPACK_AddString(&amp;b, STR_CreateViewFromOwned((*self).display_name));
+13
+14    SPACK_AddString(&amp;b, STR_CreateViewFromLiteral("password"));
+15    SPACK_AddString(&amp;b, STR_CreateViewFromOwned((*self).password));
+16
+17    SPACK_AddString(&amp;b, STR_CreateViewFromLiteral("max_players"));
+18    SPACK_AddUint64(&amp;b, (Uint64)((*self).max_players));
+19  SPACK_EndMap(&amp;b);
+20
+21  SPACK_Document doc     = SPACK_Build(&amp;b, a);
+22  STR_Owned      payload = SPACK_DumpDocument(&amp;doc, a);
+23
+24  SPACK_DeinitBuilder(&amp;b);
+25  SPACK_DeinitDocument(&amp;doc);
+26
+27  return payload;
+28}</code></pre></div><p>And the following deserializer:</p><div><pre><code data-language="c"> 1static bool PROTO_DeserializeLobbyCreateClientRequest(
+ 2  [[maybe_unused]] TW_Allocator a,
+ 3  PROTO_LobbyCreateClientRequest *self,
+ 4  SPACK_Value *value
+ 5) {
+ 6  if (value == NULL || !SPACK_IsMap(value)) {
+ 7    return false;
+ 8  }
+ 9
+10  {
+11    SPACK_Value *value_0 = SPACK_GetMapStringKey(
+12      value,
+13      STR_CreateViewFromLiteral("display_name")
+14    );
+15
+16    if (value_0 == NULL || !SPACK_IsString(value_0)) {
+17      return false;
+18    }
+19
+20    (*self).display_name = STR_Copy(a, SPACK_GetString(value_0));
+21  }
+22
+23  {
+24    SPACK_Value *value_0 = SPACK_GetMapStringKey(
+25      value,
+26      STR_CreateViewFromLiteral("password")
+27    );
+28
+29    if (value_0 == NULL || !SPACK_IsString(value_0)) {
+30      return false;
+31    }
+32
+33    (*self).password = STR_Copy(a, SPACK_GetString(value_0));
+34  }
+35
+36  {
+37    SPACK_Value *value_0 = SPACK_GetMapStringKey(
+38      value,
+39      STR_CreateViewFromLiteral("max_players")
+40    );
+41
+42    if (value_0 == NULL || !SPACK_IsUint64(value_0)) {
+43      return false;
+44    }
+45
+46    (*self).max_players = (Uint8)SPACK_GetUint64(value_0);
+47  }
+48
+49  return true;
+50}</code></pre></div><p>More code is generated that integrates with my network code, all of it is
+generated as a single-file header library:</p><div><pre><code data-language="c">1#define PROTO_CLIENT_SERDE_IMPL
+2#include &lt;generated/protocol/client-serde.h&gt;</code></pre></div><hr><h2 id="conclusion">Conclusion</h2><p>That’s one rabbit hole done. Let’s see what the next one will be like.</p></div></div>

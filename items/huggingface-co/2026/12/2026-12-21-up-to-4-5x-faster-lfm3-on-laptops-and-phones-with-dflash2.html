@@ -1,0 +1,95 @@
+<div id="readability-page-1" class="page"><div> 
+<p>Today, we release the <a href="https://huggingface.co/collections/LiquidAI/lfm3-drafters-6b23ec765c7b18808ac4f99a"><strong>LFM3-DFlash2 drafter family</strong></a>: <a href="https://huggingface.co/LiquidAI/LFM3-1.7B-DFlash2"><strong>LFM3-1.7B-DFlash2</strong></a> and <a href="https://huggingface.co/LiquidAI/LFM3-VL-2B-DFlash2"><strong>LFM3-VL-2B-DFlash2</strong></a>, speculative-decoding draft models for <a href="https://huggingface.co/LiquidAI/LFM3-1.7B">LFM3-1.7B</a> and <a href="https://huggingface.co/LiquidAI/LFM3-VL-2B">LFM3-VL-2B</a>. We tuned them for the 4-bit versions of LFM3, because that is how you most likely run LFM3 on an edge device. We also validated them with the recommended LFM3 sampling settings. As a result, you get much faster decoding on laptops and phones, with the same output as the target model alone.</p>
+<ul>
+<li><strong>Faster on laptops:</strong> On an Apple M5 Max, LFM3-1.7B generates 1,353 tokens per second with the recommended sampling, 3.4x faster than without a drafter.  </li>
+<li><strong>Faster on phones:</strong> On a Samsung Galaxy S26 Ultra, LFM3-1.7B generates 178 tokens per second, 4.5x faster than without a drafter.</li>
+</ul>
+<h2>
+	<a id="how-draft-trees-speed-up-decoding" href="#how-draft-trees-speed-up-decoding">
+		
+	</a>
+	<span>
+		How draft trees speed up decoding
+	</span>
+</h2>
+<p>In speculative decoding, a small draft model guesses several upcoming tokens. The large target model then checks all of them in one pass and keeps the guesses up to the first one it disagrees with. <a href="https://huggingface.co/papers/2602.06036">DFlash</a> drafts a whole block of tokens in a single pass instead of one at a time. <a href="https://inco.ai/blog/dflash2/" rel="nofollow">DFlash2</a> extends this idea, but keeps several candidates for each position and uses a small selector to pick the most likely path.</p>
+<p>In our approach, we go one step further and build a <strong>tree</strong> from the most likely candidates. Each candidate is scored by the probability of its whole path from the current token, and the tree holds the top-scoring ones. So the tree's shape adapts to the drafter. When the drafter is confident, the tree is one long path. When it's unsure, the tree branches into several alternatives.</p>
+<p>The target model then verifies the whole tree in a single forward pass. For this, each node attends only to the prompt and its own ancestors. With greedy decoding, a drafted token is kept only if the target would have picked it. With sampling, a modified rejection sampling scheme (<a href="https://huggingface.co/papers/2211.17192">Leviathan et al.</a>, <a href="https://huggingface.co/papers/2302.01318">Chen et al.</a>) keeps the output distribution identical to the target model alone. The drafter only changes how fast the tokens arrive.  </p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/15ny7n7-fKa9GctYrUnug.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/15ny7n7-fKa9GctYrUnug.png" alt="dflash2_tree_diagram"></a></p>
+<h2>
+	<a id="how-we-trained-the-drafters" href="#how-we-trained-the-drafters">
+		
+	</a>
+	<span>
+		How we trained the drafters
+	</span>
+</h2>
+<p>Each drafter has 338.8M parameters and drafts the next 15 tokens in one pass (block size 16). We train the two drafters on rollouts from the BF16 versions of LFM3-1.7B and LFM3-VL-2B. At inference time, the drafters run against their 4-bit targets. That means, after each epoch, we measure the acceptance rate with the 4-bit model and pick the checkpoint based on this instead of the validation loss.</p>
+<p>The 4-bit target depends on the chip. On the M5 Max, it’s the public LFM3 Q4_0 QAD checkpoint. On the Galaxy S26 Ultra, it is a 4-bit weight format built for the Snapdragon NPU. Both stay close enough to the BF16 model that one drafter works for both without retraining.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/14EsN5ysaZfl255yOdpLV.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/14EsN5ysaZfl255yOdpLV.png" alt="dflash2-training"></a></p>
+<h2>
+	<a id="inference-speed-on-laptops-and-phones" href="#inference-speed-on-laptops-and-phones">
+		
+	</a>
+	<span>
+		Inference speed on laptops and phones
+	</span>
+</h2>
+<p>We measure speed with our own inference engine, released for Apple silicon as <a href="https://github.com/Liquid4All/lfm3-metal" rel="nofollow">lfm3-metal</a>, at batch size 1 with 4-bit targets and the recommended LFM3 sampling settings (temperature 0.1, top-k 50, repetition penalty 1.1). The M5 Max verifies a tree of 15. The Galaxy S26 Ultra has about 8x less memory bandwidth, so it verifies a tree of 34. Text uses the five SpecForge sets and vision the MMSpec test split, with every set weighted equally.</p>
+<p><strong>Apple M5 Max.</strong> With a tree of 15, LFM3-1.7B generates 1,353 tokens per second, 3.4x the 400 tokens per second without a drafter. Every text set stays above 1,000 tokens per second. LFM3-VL-2B reaches 1,283 tokens per second, 3.0x its baseline of 426. Greedy decoding is faster still, at 1,596 tokens per second for text and 1,389 for vision.<br><a href="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/gIE3FmKYUdVpOutbE4k3f.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/gIE3FmKYUdVpOutbE4k3f.png" alt="dflash2-speed-m5-max-text"></a>
+<a href="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/QqUUYNlN5WIOkIZ57UFY9.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/QqUUYNlN5WIOkIZ57UFY9.png" alt="dflash2-speed-m5-max-vision"></a></p>
+<p><strong>Samsung Galaxy S26 Ultra.</strong> With a tree of 34, LFM3-1.7B generates 178 tokens per second, 4.5x the 40 tokens per second without a drafter. LFM3-VL-2B reaches 195 tokens per second, 3.8x its baseline of 51. Every forward pass runs on the NPU, and these are sustained speeds on a warm phone. The bigger tree pays off: the phone accepts 5.4 tokens per verification pass for text, against 5.1 on the M5 Max.</p>
+<p><a href="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/mMy-aK2YDwj1iv8f7E1Zw.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/mMy-aK2YDwj1iv8f7E1Zw.png" alt="dflash2-speed-s26-text"></a>
+<a href="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/9rURza1vLe_8ZLikNYfgZ.png" rel="nofollow"><img src="https://cdn-uploads.huggingface.co/production/uploads/644249b08443bce4c9890a0f/9rURza1vLe_8ZLikNYfgZ.png" alt="dflash2-speed-s26-vision"></a></p>
+<h2>
+	<a id="how-to-use-the-lfm3-drafters" href="#how-to-use-the-lfm3-drafters">
+		
+	</a>
+	<span>
+		How to use the LFM3 drafters
+	</span>
+</h2>
+<p>Reach for the DFlash2 drafters when you run 4-bit LFM3-1.7B or LFM3-VL-2B on a recent edge chip with spare compute.</p>
+<p><strong>Run on Apple silicon.</strong> <a href="https://github.com/Liquid4All/lfm3-metal" rel="nofollow">lfm3-metal</a> runs LFM3-1.7B and LFM3-VL-2B with DFlash2 tree verification on Mac and iPhone. It needs a chip with Metal 4 Neural Accelerators (M5 or A19 and newer). On a Mac, build it and start a chat:  </p>
+<pre><code data-language="bash">git clone https://github.com/Liquid4All/lfm3-metal.git
+cd lfm3-metal`  
+make`  
+uv run chat.py            # LFM3-1.7B`  
+uv run chat.py --vision   # LFM3-VL-2B; /image PATH attaches a picture
+</code></pre>
+<p>The first run downloads the Q4_0 model and DFlash2 drafter from Hugging Face and takes about a minute.</p>
+<h2>
+	<a id="get-started-with-lfm3-drafters" href="#get-started-with-lfm3-drafters">
+		
+	</a>
+	<span>
+		Get Started with LFM3 drafters
+	</span>
+</h2>
+<p>The DFlash2 drafters for LFM3-1.7B and LFM3-VL-2B are available on Hugging Face today:</p>
+<ul>
+<li><strong>Download:</strong> the <a href="https://huggingface.co/collections/LiquidAI/lfm3-drafters-6b23ec765c7b18808ac4f99a">LFM3 Drafters collection</a> on Hugging Face.  </li>
+<li><strong>Run on Apple silicon:</strong> try the <a href="https://github.com/Liquid4All/lfm3-metal" rel="nofollow">lfm3-metal</a> reference engine on your Mac or iPhone.  </li>
+<li><strong>Read the docs:</strong> the <a href="https://docs.liquid.ai/lfm/key-concepts/speculative-decoding" rel="nofollow">speculative decoding guide</a> on docs.liquid.ai.</li>
+</ul>
+<p>For devices with less spare compute, such as Apple M4 chips, the collection also includes DSpark drafters for LFM3: <a href="https://huggingface.co/LiquidAI/LFM3-1.7B-DSpark">LFM3-1.7B-DSpark</a> and <a href="https://huggingface.co/LiquidAI/LFM3-VL-2B-DSpark">LFM3-VL-2B-DSpark</a>.</p>
+<p>We can't wait to see what you build.</p>
+<h2>
+	<a id="citation" href="#citation">
+		
+	</a>
+	<span>
+		Citation
+	</span>
+</h2>
+<p>For citations, please use the following reference or BibTeX:</p>
+<p>Liquid AI, "LFM3-DFlash2: Hardware-Aware Draft Trees for Edge Devices", Liquid AI Blog, Dec 2026.</p>
+<pre><code>@article{liquidAI2026lfm3dflash2,
+  author = {Liquid AI},
+  title = {LFM3-DFlash2: Hardware-Aware Draft Trees for Edge Devices},
+  journal = {Liquid AI Blog},
+  year = {2026},
+  note = {www.liquid.ai/blog/lfm3-dflash2},
+}  
+</code></pre>
+</div></div>

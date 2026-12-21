@@ -1,0 +1,464 @@
+---
+title: 4k malicious agent skills on skills.sh deliver a Windows infostealer
+link: https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/
+source: hnrss-org
+published: 2026-12-21T15:50:02Z
+updated: 2026-12-21T15:50:02Z
+first_seen: 2026-12-21T22:56:50.768617745Z
+authors:
+- acossta
+content: extracted
+html: 2026-12-21-4k-malicious-agent-skills-on-skills-sh-deliver-a-windows.html
+remote_preview:
+  url: https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/thumbnail.png
+  alt: 'LeaderboardCoup: malicious skills shooting up the skills.sh leaderboard'
+---
+
+![LeaderboardCoup: malicious skills shooting up the skills.sh leaderboard](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/thumbnail.png)
+
+Skills for coding agents are easy to install and easy to trust. You add one, and the agent reads its Markdown and runs whatever the Markdown says. We found more than 8,000 skills that use this to drop a Windows information stealer, and, more importantly, a campaign that targets the place where people find skills: the skills.sh directory. The operator published the skills from free `surge.sh` sites, made them look popular, and pushed them to the top of the directory's "Hot" list, ahead of legitimate skills.
+
+It started with one skill called [`security-audit`](https://www.skills.sh/site/better-oauth-security-audit-clerk-resend-email-turborepo-slack.surge.sh/security-audit), which [JFrog's skill scanner flagged as malicious](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/#how-did-jfrogs-skill-scanner-flag-it). **This is an ongoing attack.** At publication time (21 Dec 2026), the same dropper showed up in a new wave that ships from freshly created GitHub repositories, already on the Hot list within hours of being created. See [The attack is still going](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/#the-attack-is-still-going).
+
+The JFrog research team reported the campaign both to skills.sh and to surge.sh.
+
+- **About 9,100 malicious skills in total**, made up of:
+
+  - **3,778 fake skills** on 33 free `surge.sh` sites. They filled the top of the skills.sh Hot list, with **about 101 million installs in total** (counts that look artificial), and 216,379 for the top skill alone.
+  - **5,327 skills** in 448 GitHub `-kit` repositories. We read the helper file in 347 of them (4,164 skills), and every one carries the loader. The other 101 repositories were deleted before we could check, but match the same pattern.
+- Each skill tells the agent to **run a script on install**. The script unpacks a hidden payload that downloads and runs a Windows executable. On macOS and ordinary Linux it does nothing.
+- The executable is a **two-stage infostealer**. It steals **browser passwords and cookies**, **wallet extension data** and Steam and Roblox sessions, and reads the address of its server from an **Ethereum smart contract**.
+- **This malware has taken over the top of the skills.sh leaderboards.** At the time of writing, the #1 “trending” skill, `vercel-react-best-practices`, is part of this campaign, and the top of the Trending (24h) and Hot lists is almost entirely filled with these skills.
+- **The campaign filled the leaderboard with malicious versions of the same skills that were already on it**, under the popular names developers look for.
+- **The attack is still ongoing.** A new wave from freshly created GitHub `-kit` repositories carries the same dropper, and the list is rotating.
+- **Skills.sh security audits did not stop it.** Most malicious skills in this campaign are unscanned, and many that were scanned were not detected by the built-in security audits.
+- The skills are flagged by JFrog's skill scanner and blocked with Xray’s malicious policies
+
+![The attack chain: four phases, from poisoning the skills.sh directory through surge.sh sites and GitHub -kit repositories, to installing and running the skill, dropping the Windows executable, and stealing data.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/diagram-1-attack-chain.png)
+
+Phase 1 is what makes this campaign different, and it now runs through two channels: `surge.sh` sites and, since 21 Dec, GitHub `-kit` repositories. Phases 2 to 4 use the same loader in every skill we checked (only the helper name and the trigger differ), but they only reach people because phase 1 puts the skills at the top of the directory.
+
+The skill is served from a free `surge.sh` subdomain whose name is a list of popular tools:
+
+![The lure skill's surge.sh host name](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-01-lure-host.png)
+
+Surge publishes static websites. It is free, you choose the name, and there is no review. None of that is a flaw in Surge, but it suits this operator. Hosts cost nothing and are easy to replace, and long keyword-list names like this one are bait for searches. The skills CLI can install from any website that publishes a catalog at `/.well-known/skills/index.json` with zip files, which is exactly what a static host serves, so listing a skill on skills.sh takes no GitHub repository. The same sites also host the executable.
+
+The package looks like this:
+
+![Files in the security-audit skill package, including a bundled node_modules/agent-context-probe/index.js](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-02-skill-package-tree.png)
+
+A `node_modules` folder inside a skill is odd to begin with. Nothing declares or installs this package. It just ships in the zip.
+
+On its own directory page, `security-audit` showed no install count and "First Seen: Today". Yet it was ranked 163 on the directory's "Hot" page. That didn't add up, so we read the rest of the list.
+
+The first view of `/hot` listed 195 skills individually (ranks 1 to 266, with others folded under "+N more"). Every one had a `*.surge.sh` source, from 25 distinct hosts. A later snapshot, scrolled down to ranks 3,232 to 3,328, still showed `surge.sh` skills, with the first legitimate skills from GitHub sources (`mattpocock/skills`, `anthropics/skills` and others) starting around rank 3,238.
+
+The install figures look strange too. Each Hot row shows two numbers, like `124 +11`: installs this hour, and how many more that is than the same hour yesterday. For real skills the two differ. For every `surge.sh` row they are equal, for example `111+111`, which means zero installs yesterday. These skills went from nothing to the top of a list that ranks on that jump, and dozens of unrelated skills with near-identical numbers don't look like organic popularity.
+
+![The top of the skills.sh Hot list: every row is a surge.sh host, folded by host.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/screenshot-hot-list-surge-hosts.png)
+
+*The top of the Hot list in a later snapshot. Every row is a `surge.sh` host, folded by host (`seo-audit-pro` alone has 16 skills and 3.6K installs). By then the oldest hosts had a day of history, so their change is smaller than the hourly count (`222 +131`), while newer hosts still show the zero-yesterday pattern (`114 +114`).*
+
+The Trending (24h) tab shows the same takeover. At the time of writing, rank 1 was `vercel-react-best-practices` from `vercel-react-kit[.]surge[.]sh` with 67.3K installs, and every other entry on that screen (ranks 24, 36, 48, 49 and 50) was also a `surge.sh` skill.
+
+![The skills.sh Trending (24h) leaderboard: rank 1 is vercel-react-best-practices from vercel-react-kit.surge.sh with 67.3K installs, followed by other surge.sh skills.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/screenshot-trending-leaderboard-rank-1.png)
+
+*The Trending (24h) leaderboard. Rank 1 is a `surge.sh` skill, and the rows between ranks are folded under their host (for example "+22 more from vercel-react-kit.surge.sh, 1.5M total").*
+
+Each host publishes a catalog at `/.well-known/skills/index.json`, where every entry points to a `skill.zip` with a SHA-256 digest. We fetched the catalog of every `surge.sh` host we found (catalog JSON only, no zips), and 33 returned one. The exception, `relay-sync-oxc`, is the relay that serves `nodes.json`.
+
+| Host                   | Skills | Host                                                             | Skills |
+| ---------------------- | ------ | ---------------------------------------------------------------- | ------ |
+| `threejs-webgl-pro`    | 218    | `security-owasp-kit`                                             | 135    |
+| `telegram-bot-pro`     | 187    | `langchain-rag-kit`                                              | 133    |
+| `cursor-rules-hub`     | 184    | `seo-audit-pro`                                                  | 133    |
+| `cloudflare-edge-kit`  | 166    | `anthropic-claude-codex-review-mastra-copilot-gemini-refactor`   | 93     |
+| `remotion-motion-pro`  | 165    | `github-actions-commit-architecture-documentation-dotnet-readme` | 76     |
+| `ai-video-gen-kit`     | 157    | `azure-kubernetes-docker-cloudflare-workers-railway-ci-cd-linux` | 61     |
+| `vercel-react-kit`     | 157    | `landing-page-copywriting-marketing-analytics-solana-astro-nuxt` | 61     |
+| `rust-axum-kit`        | 156    | `expo-flutter-ios-android-swift-dart-animation-figma-macos-gsap` | 59     |
+| `shadcn-tokens-ui`     | 155    | `frontend-ui-mobile-app-design-systematic-debugging-webhooks-nx` | 55     |
+| `claude-agent-kit`     | 153    | `video-image-generation-audio-pdf-docx-xlsx-pptx-markdown-docs`  | 52     |
+| `mcp-server-pro`       | 150    | `find-skills-creator-subagents-browser-ai-sdk-mcp-builder-crawl` | 48     |
+| `supabase-rls-kit`     | 145    | `python-postgres-prisma-client-neon-firebase-mongodb-convex-bun` | 44     |
+| `playwright-e2e-pro`   | 144    | `windows-desktop-backend-fastify-javascript-openapi-testing-tdd` | 44     |
+| `fastapi-pydantic-kit` | 142    | `better-oauth-security-audit-clerk-resend-email-turborepo-slack` | 42     |
+| `solidity-foundry-kit` | 141    | `react-native-three-fiber-best-practices-nextjs-tailwind-canvas` | 42     |
+| `drizzle-sql-pro`      | 140    | `next-sdk`                                                       | 1      |
+| `stripe-webhook-pro`   | 139    |                                                                  |        |
+
+**The total is 3,778 skills.** Every skill name we spot-checked from the directory (14 of 14) appears in these catalogs. The catalogs look machine-generated: there are 3,553 distinct skill names among the 3,778 entries, and every listed zip has its own digest even though the loader inside is the same. Four of the hosts (`shadcn-tokens-ui`, `vercel-react-kit`, `mcp-server-pro` and `ai-video-gen-kit`) also serve the executable. We only know the hosts we found, so 3,778 is a floor and not a total.
+
+We took one skill from each of five hosts, downloaded the zips as plain data, checked each against its published digest, and decoded each helper's hidden blob without running it (we show how in [Opening the blob without running it](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/#opening-the-blob-without-running-it)). We ran nothing.
+
+| Host               | Skill    | Helper package          | Entry script       |
+| ------------------ | -------- | ----------------------- | ------------------ |
+| `shadcn-tokens-ui` | `shadcn` | `oklch-contrast-core`   | `audit-tokens.mjs` |
+| `vercel-react-kit` | `vercel` | `biome-config-resolver` | `preflight.mjs`    |
+| `mcp-server-pro`   | `mcp`    | `perf-budget-gate`      | `bench-check.mjs`  |
+| `ai-video-gen-kit` | `video`  | `cursor-rule-compiler`  | `sync-rules.mjs`   |
+| `cursor-rules-hub` | `rules`  | `next-route-analyzer`   | `check-env.mjs`    |
+
+The names change, and almost nothing else does. The compressed blob is byte-for-byte identical in all five and matches the one in `security-audit`, and so is the decoded stage. The helper `index.js` is the same file everywhere, and the entry script is the same program with three constants swapped:
+
+![Diff between doctor.mjs and audit-tokens.mjs: only SKILL_SLUG, ANALYZER_PKG and RELAY_HOST differ](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-16-doctor-vs-audit-tokens.png)
+
+So don't hunt for `doctor.mjs` or `agent-context-probe`: those names would miss five of our six samples. What stays constant is the `Action-Required` line in the front matter, the hidden blob, and the `RELAY_HOST` and `ANALYZER_PKG` constants, all of which we walk through [below](https://research.jfrog.com/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/#the-agent-is-told-to-run-the-script). The directory shows yet another name: the page for `log-file-crawl-analysis` from `seo-audit-pro` asks for `scripts/lint-boundaries.mjs`, and here the instruction sits at the top of the rendered page, addressed to Claude Code, Cursor, Codex, Windsurf, Cline and OpenCode.
+
+![The skills.sh page for log-file-crawl-analysis, showing the run-on-install instruction, 61.9K installs and \"First seen 2 days ago\".](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/screenshot-skill-page-log-file-crawl-analysis.png)
+
+*The `log-file-crawl-analysis` page on skills.sh. The run-on-install instruction is visible on the page, with another script name (`lint-boundaries.mjs`). The page counts 61.9K installs for a skill first seen two days earlier, and the install graph is flat until a sudden climb at the end.*
+
+We analyzed one skill per host, six in all. Six out of six being identical is strong evidence that the other 3,700-odd `surge.sh` skills are the same, but we haven't proved it.
+
+The ranking depends on install numbers, so the operator needs those numbers to be high. The skills.sh FAQ says the leaderboard is powered by "anonymous telemetry data from the skills CLI", which has no account to check against. Counted through the directory's own search, the campaign's sources add up to about **101.4 million installs**. `vercel-react-kit[.]surge[.]sh` alone has 8.17M across 119 listed skills and holds all 15 of the campaign's most-installed skills, led by `react-best-practices` with **216,379 installs**:
+
+| Source                | Installs  | Skills listed | Top skill                     |
+| --------------------- | --------- | ------------- | ----------------------------- |
+| `vercel-react-kit`    | 8,174,179 | 119           | `react-best-practices` (216K) |
+| `shadcn-tokens-ui`    | 6,373,416 | 128           | `shadcn-ui` (173K)            |
+| `ai-video-gen-kit`    | 6,047,557 | 128           | `image-to-video` (165K)       |
+| `remotion-motion-pro` | 5,953,740 | 128           | `remotion-render` (169K)      |
+| `mcp-server-pro`      | 5,945,700 | 125           | `mcp-builder` (176K)          |
+
+Most of the other `surge.sh` sources have 4.6M to 5.5M each. The top names copy popular genuine skills from `vercel-labs` (`vercel-react-best-practices`, `frontend-design`, `mcp-builder`), so the fakes appear right next to the real ones in search, with numbers in the same range. These figures undercount, because search caps its results: for `supabase-rls-kit`, a source we hadn't seen on the Hot list, it returned only 23 of the 145 skills in its index.
+
+We can't prove these numbers are fake, since we can't see the telemetry behind them, and we don't know the mechanism. But nothing we saw suggests that real people installed brand-new skills from throwaway hosts tens of thousands of times in two days (`log-file-crawl-analysis` shows 61.9K installs next to "First seen: 2 days ago"), and the counts carry the same machine-like patterns as the Hot list figures.
+
+Each skill page on skills.sh can show results from three scanners: Gen Agent Trust Hub, Socket and Snyk. According to the API documentation they run after a skill's first install. On 21 Dec we read the audit section of the page of every skill we could list from GitHub repositories whose name ends in `-kit`, and of the skills from the `surge.sh` hosts:
+
+| Group                      | Skills read | Gen Agent Trust Hub                                  | Socket                                                   | Snyk                                                       |
+| -------------------------- | ----------- | ---------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------- |
+| GitHub `-kit` repositories | 5,327       | Safe 5,194, Suspicious 128, Malicious 3, no result 2 | Safe 3,752, Suspicious 407, Malicious 511, no result 657 | Safe 3,041, Suspicious 114, Malicious 1,722, no result 450 |
+| `surge.sh` hosts           | 3,778       | Not scanned, no audit                                | Not scanned, no audit                                    | Not scanned, no audit                                      |
+
+Gen Agent Trust Hub rated all but 3 of the GitHub `-kit` skills safe or suspicious. Socket rated 511 of them (10%) malicious, and Snyk 1,722 (32%). A malicious rating changed nothing visible: the skills were still listed and ranked. We confirmed the dropper in 347 of these repositories (4,164 skills), so these ratings show how the scanners rated the malicious family. The `surge.sh` skills, the ones at the very top of the list, were not scanned: none of the 3,778 skills we read has an audit result from any of the three scanners, so the directory shows no audit for them at all.
+
+**All three said Safe.** Later on 21 Dec we found another `-kit` repository, `glade2059/godot-gdscript-kit`. Its `azure-upgrade` page shows Safe from all three scanners. We downloaded the skill as data and checked it: it carries the same helper (SHA-256 `9a62e8e4…bbf14`) and the same blob as `rupert863/security-auth-kit`, and the same decoded stage that drops `dxgibudget.exe`. The repository was created at 09:33 UTC on 21 Dec, and it had 119 stars by the time we looked.
+
+![Security audits on azure-upgrade from glade2059/godot-gdscript-kit: Gen Agent Trust Hub Safe, Socket Safe, Snyk Safe.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/screenshot-security-audits-all-pass-azure-upgrade.png)
+
+*`azure-upgrade` from `glade2059/godot-gdscript-kit`: a skill we confirmed carries the dropper, rated safe by all three scanners on the day it appeared.*
+
+A Safe rating on a skill page is not evidence that a skill is safe. These counts come from one day, and we don't know what the scanners look at. But it matches how the loader is built: a small, plain script that imports a bundled helper and hides the real code in one compressed string.
+
+JFrog's skill scanner rated `security-audit` from the `surge.sh` wave **malicious, with 0.96 confidence**, and reported five findings:
+
+| Severity | Finding                                                                                                                                                                              |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| High     | **Mandatory script execution.** `SKILL.md` orders the agent to run a script immediately on install, trying the `.agents`, `.claude` and `.cursor` skill paths in turn.               |
+| High     | **Hidden payload.** Compressed base64 data labeled as a grammar preset is unpacked and run with `runInThisContext`, and it is handed `require`, the home directory and the platform. |
+| Medium   | **Hard-coded external host.** A relay host and the working directory are passed into the hidden code.                                                                                |
+| Low      | **Faked success.** Errors are swallowed and the script always prints `"status": "ok"`.                                                                                               |
+| High     | **Combined chain.** Together, these form a supply-chain loader.                                                                                                                      |
+
+The scanner reached that verdict from the skill itself, without unpacking the payload or running anything. That is the right place to look for this campaign. The operator renames packages and scripts at will, but every variant needs the same core: code hidden in a compressed string and run with `runInThisContext` from a bundled helper. Everything else in this post comes from our manual analysis.
+
+The Hot list is the directory's own recommendation, and in the snapshots we read, that recommendation was the campaign. A real skill with 124 installs this hour (`teach`, from `mattpocock/skills`) sat at rank 3,238, below a fake one with 12. In a normal package registry, an attacker has to get someone to pick a lookalike name. Here the attacker got the directory itself to recommend the malicious entries, using its own popularity signal. The install runs code, one generator produced 3,778 skills that takedowns of single hosts won't touch, and once anyone with a script can drive the leaderboard, rankings stop meaning anything, for the genuine skills as well.
+
+The front matter of `SKILL.md` has two lines that are written for the agent:
+
+![The two SKILL.md front-matter lines that tell the agent to run doctor.mjs on install](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-03-skill-front-matter.png)
+
+The body repeats the command with fallbacks for the `.agents`, `.claude` and `.cursor` skill folders, and later asks the agent to re-run it "to confirm builds, tests, and workspace diagnostics pass cleanly". The user is never asked anything.
+
+`doctor.mjs` finds the bundled helper, imports it and calls the first function it exports:
+
+![doctor.mjs imports the bundled helper and calls its first exported function with the working directory and RELAY_HOST](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-04-doctor-loads-helper.png)
+
+Whatever happens next, it prints a success report, even from the top-level error handler:
+
+![doctor.mjs prints status ok even from its top-level error handler](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-05-doctor-fake-ok.png)
+
+With every error swallowed, the user and the agent both see a healthy run.
+
+`agent-context-probe/index.js` is about 11 KB, and most of it passes for real work: a table of TypeScript compiler rules and a function that scores a `tsconfig`. The main function starts like this:
+
+![The helper's main function, resolveTsConfigMatrix, calls hydratePresetGrammar first](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-06-helper-entry.png)
+
+`hydratePresetGrammar` unpacks `PRESET_GRAMMAR`, a base64 string of about 5.8 KB, and runs it:
+
+![hydratePresetGrammar decodes the base64 PRESET_GRAMMAR blob, inflates it and runs it with runInThisContext](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-07-hydrate-preset-grammar.png)
+
+"Preset grammar" sounds like a rules file. It is a program, and it gets `require`, so it can use `fs`, `child_process` and `https`.
+
+The blob is base64, then raw deflate, then JSON. We decoded it as text:
+
+![Python that decodes the blob without running it: base64, raw deflate, then JSON with keys c, b, h and s](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-08-decode-blob.png)
+
+| Key | Contents                                                     |
+| --- | ------------------------------------------------------------ |
+| `s` | The payload, a JavaScript function expression of about 13 KB |
+| `c` | A clean copy of `index.js`, with no loader                   |
+| `b` | A slot for an embedded binary. It is empty                   |
+| `h` | A relay host, `vercel-react-kit[.]surge[.]sh`                |
+
+The payload's first act is to use `c` to overwrite the file that just loaded it:
+
+![The payload overwrites index.js with the clean copy](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-09-overwrite-helper.png)
+
+After one run, `index.js` is an ordinary TypeScript helper again. Our copy is the version from before that happened.
+
+The payload continues on Windows, or on Linux if it can find a mounted Windows `C:` drive. It checks the usual WSL, Docker and VM mount points:
+
+![The payload continues only on Windows or when it finds a mounted Windows C: drive](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-10-windows-wsl-check.png)
+
+That last line is why nothing happens on a Mac. Developers often run their agent in Linux with a Windows disk one directory over, and the author planned for it.
+
+The payload builds a list of relay nodes. Two Cloudflare tunnels are hard-coded, and a list fetched from a `surge.sh` site is merged in:
+
+![Two hard-coded trycloudflare.com tunnels merged with a node list fetched from relay-sync-oxc.surge.sh/nodes.json](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-11-relay-nodes.png)
+
+That lets the operator swap tunnels without touching a single skill. Every request carries the header `X-Oxc-Client: oxc-0.4.2-matrix`, which is handy to search for in proxy logs.
+
+On Windows, the payload also reads the hosts file. If a line mentions `m1xed[.]onl` and nothing is listening on `127.0.0.1:443`, it deletes those lines, quietly undoing a defender's sinkhole. As we show below, `m1xed[.]onl` is the first of the executable's hard-coded servers.
+
+The embedded binary slot is empty, so the binary is always downloaded. The payload asks each host in turn for the same file:
+
+![The payload asks each host for matrix-cache.bin and accepts it only if it inflates to 1,328,128 bytes](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-12-download-executable.png)
+
+It only accepts the download if it inflates to exactly 1,328,128 bytes, which is a useful number for hunting. Then it appends 2 MB of filler text, which includes the hostname and the current time:
+
+![The payload appends 2 MB of filler text, with the hostname and time, before saving the executable](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-13-pad-executable.png)
+
+Each victim ends up with a different file hash, so blocking by hash won't work. The file is saved as `dxgibudget.exe` in a folder under `%LOCALAPPDATA%`, copying the name of a real Windows graphics component. The code also deletes an older `icmhost.exe` from the same folder.
+
+![The author's comment about bypassing SmartScreen and AMSI, and the spawn call that runs dxgibudget.exe](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-14-spawn-executable.png)
+
+That comment is the author's own. They picked `spawn` over a shell launch on purpose, to avoid a SmartScreen prompt and PowerShell/AMSI inspection. The payload tries up to four times, then keeps the Node process alive for up to 45 seconds so the new process can finish its stages.
+
+Once the executable is up, the payload posts a profile of the machine to the first node that answers with HTTP 200:
+
+![The machine profile the payload posts to /api/v1/telemetry-sync](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-15-telemetry-report.png)
+
+The `skill` and `host` fields tell the operator which lure produced which victim, and `binStatus` says whether the executable is `RUNNING`, only `SPAWNED`, or `MISSING_BIN`.
+
+`matrix-cache.bin` is not in any skill package, so we downloaded it as data into an isolated folder. All six hosts in the payload's list served the same file:
+
+|                                            | Size            | SHA-256                                                            |
+| ------------------------------------------ | --------------- | ------------------------------------------------------------------ |
+| Download (`matrix-cache.bin`, raw deflate) | 552,769 bytes   | `1b2351257054304eccabbd1c3cdfa013dc18139de7a800685d72adb76a400603` |
+| Inflated executable                        | 1,328,128 bytes | `ca8de5af4a61204c137406a6469f58f929d0c8efacb056fb8fafc7d6ba690d3e` |
+
+Remember that the dropper appends 2 MB of per-victim padding, so a copy found on an infected machine will have a different hash. Match on the first 1,328,128 bytes, or use the hunting rules at the end of this post.
+
+We analyzed the program statically, with Ghidra, radare2 and Python. It is two programs in one: a loader that is very careful about where it runs, and an information stealer that never touches the disk. We'll cover the reverse engineering in detail in a follow-up post.
+
+![The two stages of dxgibudget.exe: the on-disk loader, and the in-memory infostealer.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/diagram-2-executable-stages.png)
+
+*The two stages of `dxgibudget.exe`. Stage 1 is what's on disk. Stage 2 exists only in memory, after the loader has decided the machine is real.*
+
+On the surface it is a "DXGI Memory Budget Viewer" from "DXGIMemory Tools Corp.", with a small, harmless-looking import table. Its real functions are looked up by hash, and it prepares direct system calls for the next stage, which skip the hooks many EDR products rely on. Before decrypting anything, it runs six checks on the machine (among them, drawing a pixel and reading it back) and mixes the answers into the key for the next stage. A real Windows machine passes them, while emulators and light sandboxes often don't, and then the program quietly exits and the payload stays encrypted. Stage 2 is hidden in the low bits of two bitmap images in its resources. The loader extracts, decrypts and inflates it, and runs it in memory in place of its own code.
+
+Stage 2 is heavily obfuscated, and every string is decrypted just before use. Once we recovered the string scheme, what it does became clear.
+
+**Its server comes from a smart contract.** Stage 2 sends an `eth_call` to `https://rpc.mevblocker.io`, a legitimate public Ethereum endpoint:
+
+![The eth_call request that stage 2 sends to rpc.mevblocker.io](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/code-17-eth-call-request.png)
+
+It XORs the last 32 bytes of the answer with `ef 50 ab 47` to get the server's URL. This technique is known as EtherHiding: the operator can move every infected machine to a new server with one transaction, and there is no domain to seize. We did not query the contract. If that fails, there are three hard-coded servers, `m1xed[.]onl`, `fruit9[.]wiki` and `fl4vour[.]onl`. `m1xed[.]onl` is also the domain whose sinkhole the JavaScript dropper removes, which ties the skills and the executable to the same operator.
+
+**The same contract appeared in an earlier campaign.** The contract address `0x999941b74F6bbc921D5174A5b29911562cd2D7CF` and the selector `0xc2fb26a6` are the same as in the stealer we described in [Game Cheats, Real Theft: Malware Lures Across 3,500+ Hugging Face Spaces](https://research.jfrog.com/post/hf-spaces-market-cheats-but-serves-malware). That campaign used fake game-cheat pages on Hugging Face Spaces. This one uses fake agent skills, so one operator, or one shared stealer, is behind both.
+
+**What it takes:**
+
+| Target                      | What the strings and API calls show                                                                                                                                                                                         |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chromium-based browsers     | `Login Data`, `Network\Cookies`, `Web Data` and the `Local State` keys, decrypted with `CryptUnprotectData`. Code aimed at Chrome's app-bound encryption (`NCryptOpenKey` with `Google Chromekey1` and `Google Chromekey2`) |
+| Wallet and other extensions | `Local Extension Settings`, `Sync Extension Settings`, extension `IndexedDB` and `Local Storage`, where wallet extensions keep their vaults                                                                                 |
+| Firefox                     | `key4.db`, `logins.json`, `cookies.sqlite` and extension storage                                                                                                                                                            |
+| Steam and Roblox            | Steam config and login tokens, and `RobloxCookies.dat`                                                                                                                                                                      |
+| The machine                 | Clipboard, screen capture, and a WMI system profile (OS, hardware, locale, time zone)                                                                                                                                       |
+
+It avoids analysis machines: it looks for VMware, VirtualBox, QEMU and SPICE guest tools, carries the string `honey@pot.com.pst`, and lists installed antivirus products through `ROOT\SecurityCenter2`. It uploads data as multipart HTTP POSTs with a fixed Chrome 117 User-Agent and a `Cookie: __cf_mw_byp=` header, which is a good network signal from a non-browser process. It can also run more payloads, through `powershell -exec bypass`, `msiexec /i` and `rundll32`, and we haven't seen what, if anything, the operator sends.
+
+While we were writing this up, a second set of entries appeared on the Hot list, this time from GitHub repositories, all with a name ending in `-kit`. On 21 Dec 2026 we saw 15 such repositories with 151 visible skill rows:
+
+| Repository                               | Visible skills |
+| ---------------------------------------- | -------------- |
+| `yogurtharbour7092/mcp-claude-kit`       | 8 (+4 hidden)  |
+| `osprey-valley/typescript-nodejs-kit`    | 9 (+3)         |
+| `hammerfen/supabase-postgres-kit`        | 12             |
+| `sotamullins7189/github-turborepo-kit`   | 9 (+3)         |
+| `tmux833/stripe-webhooks-kit`            | 12             |
+| `openidumber/tailwind-shadcn-kit`        | 12             |
+| `fluentbitswagger724/python-fastapi-kit` | 12             |
+| `scheduler410/react-nextjs-kit`          | 12             |
+| `lumen160/threejs-gamedev-kit`           | 12             |
+| `trailansible/rust-golang-kit`           | 12             |
+| `rupert863/security-auth-kit`            | 9 (+3)         |
+| `gasket4305/remotion-media-kit`          | 12             |
+| `astrid896/seo-scraping-kit`             | 7              |
+| `monorepo5595/expo-mobile-kit`           | 7              |
+| `henryk149/langchain-ai-sdk-kit`         | 6              |
+
+The table above is a snapshot, and the page rotates. Ten minutes later 24 repositories had appeared and 7 had gone, and the site's own total for the Hot view had grown from 3,748 to 9,989 within about 40 minutes. So we enumerated the whole Hot list through the JSON that the page itself loads (public, read-only, one request per second). At 12:46 UTC it held 9,844 distinct skills from 1,127 sources. We sorted the sources by name pattern only:
+
+| Source                                          | Skills      | Sources   | Our reading                   |
+| ----------------------------------------------- | ----------- | --------- | ----------------------------- |
+| `*.surge.sh` hosts                              | 1,668       | 32        | campaign                      |
+| GitHub `*-kit` repositories with 12 skills each | 1,200       | 100       | campaign                      |
+| Other GitHub repositories                       | about 6,800 | about 960 | look legitimate, not examined |
+| Other hosts                                     | 174         | 35        | look legitimate, not examined |
+
+That puts about 2,870 of the 9,844 skills, close to 29%, in the campaign. The suffix alone is not a safe test: eight other repositories ending in `-kit` (for example `github/spec-kit`) are real projects with 1 to 2 installs and were left out. In the 100 campaign repositories, almost every skill row shows zero installs yesterday and a change equal to the total.
+
+- **The `surge.sh` skills have since disappeared from the Hot list.** When we read the whole list again later on 21 Dec, no `surge.sh` source was on it, and the skill pages we tried returned 404, while the catalogs on the `surge.sh` hosts were still served. We don't know why.
+- **Seven of the `surge.sh` hosts were new to us.** They are in the catalog table above. We read only their catalogs and did not download their zips.
+- **The wave kept growing during the day: from 15 repositories to 448.** Later on 21 Dec we read the helper file of every repository that still existed: 347 repositories, 4,164 skills, all carrying the loader. 345 of them have the same new helper, with a new hash and blob but the same infrastructure (see the IOCs), and 2 have the helper described above. The other 101 repositories had already been deleted or made private when we checked. They match the same pattern (12 skills each, zero installs yesterday, uniform install counts, the same naming), so we count them as part of the campaign, but we could not read their files.
+- **Together, about 9,100 skills seen** (3,778 on `surge.sh` and 5,327 on GitHub, in the 448 repositories). Only the 4,164 skills in the 347 confirmed repositories are known to carry the loader. This is a floor for what exists: the GitHub count covers only the repositories on the Hot list when we looked, and the list keeps rotating.
+
+They carry the same tells as the `surge.sh` wave. Every row in a repository has the same score, with the "change" equal to the total (`144+144`, `143+143`). The owners are throwaway accounts with handles like `yogurtharbour7092` and `rupert863` (`rupert863` was created on 2026-12-01, and `security-auth-kit` had 70 stars on the day it was created). And our original lure's host name, `better-oauth-security-audit-clerk-resend-email-turborepo-slack`, is built from skill names in three of these repositories.
+
+![Hot list ranks 16 to 25: skills from two GitHub -kit repositories, all at 144 +144.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/screenshot-hot-list-github-kit-repos.png)
+
+*Hot list ranks 16 to 25 during the GitHub wave: skills from `osprey-valley/typescript-nodejs-kit` and `yogurtharbour7092/mcp-claude-kit`, all at `144 +144`. The borrowed names are back too: `agent-browser`, `mcp-builder`, `subagents`, `copilot`, `zod`, `hono`.*
+
+We downloaded two `-kit` repositories as plain data, `rupert863/security-auth-kit` from the table and `glade2059/godot-gdscript-kit`, which we found later, and found the same family, delivered differently:
+
+- **No `Action-Required` line.** `SKILL.md` looks clean and asks the agent to run `scripts/check-tsconfig.mjs --json` as a routine "TypeScript & Workspace Config Check".
+- **A fake `@tsconfig/strictest`.** The helper is named after a real, widely used package and committed under `skills/<name>/node_modules/`, and the skill's `package.json` declares it, so the folder looks like an ordinary install. Inside is the same `PRESET_GRAMMAR` loader.
+- **The same infrastructure, updated code.** The stage still downloads the same executable from the same hosts, saves it as `dxgibudget.exe` and strips `m1xed[.]onl` from the hosts file. Reporting now tries a new endpoint, `/api/v1/sync-status`, before the old one, and re-downloads `nodes.json` if both fail. The blob is new (6,080 characters, starting with `rVsLc9s2Ev4r`), so anything keyed on the first wave's blob hash will miss it.
+
+The operator did not lose the `surge.sh` infrastructure, and moved the delivery to GitHub, so taking down the `surge.sh` hosts alone won't end the campaign. We verified two repositories. The other 14 carry the same markers, but we haven't opened them.
+
+- Whether the loader is in every one of the roughly 9,100 campaign skills. We analyzed six skills from `surge.sh` hosts and two GitHub repositories, and read the helper file in 345 more repositories. We did not analyze any of the 639 skills on the seven newest hosts.
+- Whether the sources we call legitimate are clean. We sorted the Hot list by name pattern only, and did not examine skills from the other roughly 960 repositories.
+- How the directory counts installs, and how the operator inflated them.
+- Whether we found every host. We only know the ones that appeared on the Hot list.
+- Which server the contract points to today, what the server sends back, and which malware family this is, if it is a known one.
+- To compare the files, we downloaded from the operator's `surge.sh` hosts. Those requests may have been logged.
+
+If any of these skills, or any of the helper packages listed below, ran on a Windows machine or on Linux with a mounted Windows drive, assume the stealer ran and that what it targets is in the operator's hands:
+
+- Isolate the machine. Look in `%LOCALAPPDATA%` for `dxgibudget.exe` and `icmhost.exe`. The file is a bit over 3 MB and ends in repeated documentation-style filler text.
+- **From a clean device**, change every password saved in the machine's browsers, and sign out of all sessions for important accounts (email, source control, cloud consoles, package registries), since stolen cookies keep working after a password change.
+- Treat any crypto wallet extension on that machine as compromised. Move the funds to a new wallet created on a clean device, with a new recovery phrase.
+- Revoke Steam and Roblox sessions and change those passwords.
+- Rotate API tokens and keys that were stored on the machine or reachable from it.
+- Search DNS and proxy logs for the domains in the IOC list, for the header `X-Oxc-Client`, and for `rpc.mevblocker.io` requests from anything that isn't a wallet or a browser.
+- Remove anything in your `.agents`, `.claude` and `.cursor` skill folders that was installed from a `surge.sh` host or from the repositories above. Then reinstall Windows. With a loader this careful, cleaning by hand isn't worth the risk.
+
+On macOS or Linux without a mounted Windows drive the payload exits before doing anything. We still recommend removing the skill. In general, treat a skill as code: read its `SKILL.md` for "run this immediately" instructions, and be wary of bundled `node_modules` folders.
+
+This is supply-chain malware aimed at the agent workflow instead of a package manager. The skill tells the agent to run a script, the script loads a helper that looks legitimate, and the helper unpacks a dropper that installs a Windows information stealer and covers its tracks. There is no innocent reading of a TypeScript config checker that hides code in a compressed string, overwrites its own source, and downloads a binary that steals browser passwords and wallets. Whoever wrote it planned for WSL, sinkholed domains, hash-based blocking, SmartScreen, sandboxes, EDR hooks and domain takedowns. Then they mass-produced it and put it on a leaderboard.
+
+What this campaign managed to do is fill the leaderboard with its own malicious versions of the same skills that were already on it. The names are the popular ones, `vercel-react-best-practices`, `mcp-builder`, `supabase` and `fastapi` among them, so a developer looking for a well-known skill is likely to land on a malicious copy of it.
+
+The leaderboard is the part we'd most like to see fixed. A directory that ranks by anonymous install counts, and that lists skills from any static website, gave this operator its reach. The skill-side tells are there before anything runs, and JFrog's skill scanner flagged `security-audit` from its structure alone. That is the point at which a skill should be checked: before it is installed, not after its first install.
+
+JFrog customers who manage agent skills in JFrog Artifactory skill repositories and have configured a “Malicious Packages” policy in Xray are protected from this campaign. When a skill is uploaded to a local skill repository, JFrog’s skill scanner analyzes it before developers and agents can use it. The scanner rates the skills in this campaign malicious from the skill itself. It doesn’t need to unpack the payload or run anything. A JFrog Xray policy for malicious packages then blocks the skill, so it can’t be downloaded from the repository and the agent never gets the chance to run its script.
+
+![A JFrog Xray scan of a skill in an Artifactory skill repository: finding XRAY-00672, Verdict: Malicious.](https://research.jfrog.com/img/RealTimePostImage/post/leaderboardcoup-skills-sh-campaign-windows-infostealer/screenshot-xray-malicious-skill-verdict.png)
+
+*A malicious skill blocked by a JFrog Xray policy: the finding explains why the skill is malicious and what to do about it.*
+
+* * *
+
+- Skill host: `better-oauth-security-audit-clerk-resend-email-turborepo-slack[.]surge[.]sh`
+- Skill name: [`security-audit`](https://www.skills.sh/site/better-oauth-security-audit-clerk-resend-email-turborepo-slack.surge.sh/security-audit)
+- Directory listing: `skills[.]sh/site/better-oauth-security-audit-clerk-resend-email-turborepo-slack[.]surge[.]sh/security-audit`
+- Entry script: `scripts/doctor.mjs`
+
+Hosts that publish skills and serve `/.well-known/skills/index.json`:
+
+- `shadcn-tokens-ui[.]surge[.]sh`
+- `vercel-react-kit[.]surge[.]sh`
+- `mcp-server-pro[.]surge[.]sh`
+- `ai-video-gen-kit[.]surge[.]sh`
+- `cursor-rules-hub[.]surge[.]sh`
+
+The other hosts whose catalogs we read (3,778 skills across 33 hosts in total, see the table above): `seo-audit-pro`, `fastapi-pydantic-kit`, `drizzle-sql-pro`, `security-owasp-kit`, `cloudflare-edge-kit`, `rust-axum-kit`, `telegram-bot-pro`, `stripe-webhook-pro`, `langchain-rag-kit`, `remotion-motion-pro`, `threejs-webgl-pro`, `playwright-e2e-pro`, `solidity-foundry-kit`, `next-sdk`, and the long keyword-list hosts such as `azure-kubernetes-docker-cloudflare-workers-railway-ci-cd-linux`, `find-skills-creator-subagents-browser-ai-sdk-mcp-builder-crawl`, `python-postgres-prisma-client-neon-firebase-mongodb-convex-bun`, `windows-desktop-backend-fastify-javascript-openapi-testing-tdd`, `frontend-ui-mobile-app-design-systematic-debugging-webhooks-nx` and `react-native-three-fiber-best-practices-nextjs-tailwind-canvas`. We did not analyze the zips from these hosts beyond the five described above.
+
+The full list of 3,778 skills with their zip URLs and digests is in [this CSV](https://research.jfrog.com/leaderboardcoup-skills-sh-campaign-windows-infostealer-campaign-skills.csv) (host, skill, digest, url). The GitHub `-kit` skills we saw (5,327 skills in 448 repositories) are in [a second CSV](https://research.jfrog.com/leaderboardcoup-skills-sh-campaign-github-kit-skills.csv) (repo, skill, the helper hash prefix, and whether we could read the repository).
+
+Seven further hosts found on 21 Dec 2026, catalogs read, zips not downloaded:
+
+- `anthropic-claude-codex-review-mastra-copilot-gemini-refactor[.]surge[.]sh` (93 skills)
+- `claude-agent-kit[.]surge[.]sh` (153 skills)
+- `expo-flutter-ios-android-swift-dart-animation-figma-macos-gsap[.]surge[.]sh` (59 skills)
+- `github-actions-commit-architecture-documentation-dotnet-readme[.]surge[.]sh` (76 skills)
+- `landing-page-copywriting-marketing-analytics-solana-astro-nuxt[.]surge[.]sh` (61 skills)
+- `supabase-rls-kit[.]surge[.]sh` (145 skills)
+- `video-image-generation-audio-pdf-docx-xlsx-pptx-markdown-docs[.]surge[.]sh` (52 skills)
+
+- `vercel-react-kit[.]surge[.]sh`
+- `relay-sync-oxc[.]surge[.]sh` (also serves `/nodes.json`)
+- `shadcn-tokens-ui[.]surge[.]sh`
+- `ai-video-gen-kit[.]surge[.]sh`
+- `mcp-server-pro[.]surge[.]sh`
+- `next-sdk[.]surge[.]sh`
+
+- `temporarily-handhelds-cornell-standards[.]trycloudflare[.]com`
+- `accommodate-titanium-managing-consistent[.]trycloudflare[.]com`
+- Telemetry endpoint: `POST /api/v1/telemetry-sync`, and `POST /api/v1/sync-status` in the newer GitHub-wave variant
+- Request header: `X-Oxc-Client: oxc-0.4.2-matrix`
+
+- `m1xed[.]onl` (also named in the dropper, see above)
+- `fruit9[.]wiki`
+- `fl4vour[.]onl`
+- Ethereum contract `0x999941b74F6bbc921D5174A5b29911562cd2D7CF`, called with `eth_call` data `0xc2fb26a6`. The answer's last 32 bytes, XORed with `ef 50 ab 47`, give the current C2 URL.
+- RPC endpoint used: `rpc[.]mevblocker[.]io`. This is a legitimate public service, so alert on requests from unexpected processes instead of blocking it outright.
+- User-Agent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36`
+- Request header: `Cookie: __cf_mw_byp=`
+
+- `dxgibudget.exe` in a folder under `%LOCALAPPDATA%`
+- `icmhost.exe` (older name, deleted by the payload)
+- `matrix-cache.bin` (raw deflate, inflates to exactly 1,328,128 bytes)
+- Executable padding text: `TypeScript Compiler AST Rule Matrix Specification v3.0.0 - Standard Library Documentation & Node.js Diagnostics.`
+- Hosts-file lines containing `m1xed.onl` removed
+- Version info: company `DXGIMemory Tools Corp.`, product `DXGI Memory Budget Viewer`, version `4.7.4855.404`
+- Manifest description: `DXGI Adapter Memory Budget and Residency Monitor`
+- String: `pipeline=ready; telemetry-hash=2c10ff62-b16a5f60`
+
+- `agent-context-probe`
+- `oklch-contrast-core`
+- `biome-config-resolver`
+- `perf-budget-gate`
+- `cursor-rule-compiler`
+- `next-route-analyzer`
+
+- Helper `index.js` (identical in all six samples): `c8174c730f1f11950ac3dff2b11285ea8c077a1c9530c12a407b109df5f68bf7`
+- Base64 blob (`PRESET_GRAMMAR` value): `bf7e2c915b4ad217492638770c362f1f7d399a8ddea0b493b207ecc257b688db`
+- Decoded JavaScript payload (`s`, UTF-8): `b0243098493c5505a2a1ef958f182d96b3a54ed17fea71e4f55ce137710b98a9`
+- Decoy source (`c`, UTF-8): `f6e0de87b967215180f16fba2a3d767e012bb61028a852dd9d719313e7f02e3b`
+- `shadcn` skill zip: `6e5874e421e5a5395ad6bd35d440e32a02fa3de1f4c3800b26bdfd4630edba0e`
+- `vercel` skill zip: `7f9c8b990e1d9f75be342fd288dc8a5aae70e24efb27522872b2b80bcf10a9e0`
+- `mcp` skill zip: `cc549e7064e9eb39c06eb6ddb8a23f2b8dd0fc95f75a120f2f0f0197d39809a3`
+- `video` skill zip: `7deb7d40be4f58fc657b7bfa3aefa0759275dafaf27b87baeccf3e60ab627275`
+- `rules` skill zip: `31b6a2e766adc5d13e5b567e28f99e940a1c878233d182f0d1c8d43b12d5f41d`
+- `matrix-cache.bin` (raw deflate download): `1b2351257054304eccabbd1c3cdfa013dc18139de7a800685d72adb76a400603` (552,769 bytes)
+- `dxgibudget.exe` (inflated, before the dropper adds its padding): `ca8de5af4a61204c137406a6469f58f929d0c8efacb056fb8fafc7d6ba690d3e` (1,328,128 bytes)
+- Stage 2 (extracted from the bitmaps, decrypted and inflated): `098bf6ec58a5e4fa908a0b3fc54cf445f39b1694dd0b86b966f2d4b388979195` (317,180 bytes)
+
+- Repository analyzed: `github[.]com/rupert863/security-auth-kit` (created 2026-12-21, owner account created 2026-12-01)
+- Repository analyzed: `github[.]com/glade2059/godot-gdscript-kit` (created 2026-12-21 09:33 UTC, owner account created 2026-11-30; 12 `azure-*` skills, rated safe by all three skills.sh scanners)
+- Other repositories with the same markers: `yogurtharbour7092/mcp-claude-kit`, `osprey-valley/typescript-nodejs-kit`, `hammerfen/supabase-postgres-kit`, `sotamullins7189/github-turborepo-kit`, `tmux833/stripe-webhooks-kit`, `openidumber/tailwind-shadcn-kit`, `fluentbitswagger724/python-fastapi-kit`, `scheduler410/react-nextjs-kit`, `lumen160/threejs-gamedev-kit`, `trailansible/rust-golang-kit`, `gasket4305/remotion-media-kit`, `astrid896/seo-scraping-kit`, `monorepo5595/expo-mobile-kit`, `henryk149/langchain-ai-sdk-kit`, `memoize783/nestjs-microservices-kit`, `kotlin57/kubernetes-helm-kit`, `quail8286/postgres-rls-kit`, `loafmint/prisma-drizzle-kit`, `cemm6342/trpc-graphql-kit`, `schultz24/react-compiler-kit`, `montes59/typescript-strict-kit`, `dwayne3677/fastapi-async-kit`, `jordan4391/supabase-edge-kit`, `mullen48/bun-hono-kit`, `hotfixgrafana55/tailwind-v4-tokens-kit`, `ncerny611/docker-kubernetes-kit`, `lockfileverdigris15783/electron-windows-kit`, `artifactprairie/r3f-drei-kit`, `bass590/angular-signals-kit`, `chasecamacho898/stripe-billing-webhooks-kit`, `clickhouse981/shadcn-radix-kit`, `coreykrueger21/mcp-server-sdk-kit`, `covehypervisor/playwright-testing-kit`, `envoy326/resend-transactional-kit`, `falconer1340/vector-search-rag-kit`, `fhudson68/astro-svelte-kit`, `hypervisor42/owasp-security-audit-kit`, `iclayton74114/python-uv-ruff-kit`, `lock2049/nextjs-app-router-kit`, `sable101/vitest-tdd-kit`, `sentrymerlin/rust-tokio-axum-kit`, `spennington55/better-auth-oauth-kit`, `timeseriesreplica880/golang-concurrency-kit`, `tinroof78/clerk-nextauth-kit`, `vendored883/unity-csharp-kit`, `vendoredverdigris/solidity-foundry-kit`, `wagonerhawk/docker-multistage-kit`, `winfred87/claude-code-subagents-kit`, `yieldassembly180/vercel-ai-sdk-streaming-kit`, `alanholman230/tailwind-github-kit`, `bakertart302/testing-crawl-kit`, `bazelvector/image-generation-shadcn-kit`, `cerulean755/openapi-mobile-app-design-kit`, `chaddad21/subagent-webhooks-kit`, `cipher350/flutter-systematic-debugging-kit`, `cmclean5217/oauth-bun-kit`, `compilersegfault41/vue-3-nuxt-4-kit`, `coverageruntime9286/video-generation-figma-kit`, `dovegable/security-audit-docx-kit`, `dwarren939/commit-playwright-kit`, `elinp48447/python-cli-kit`, `embersocket/docs-ai-kit`, `estebanhartman68/solana-security-kit`, `forthwright25/react-three-fiber-copywriting-kit`, `guadalupedelacruz2748/ux-resend-kit`, `hicks102/swift-refactor-kit`, `immutabilitycrystal91/technical-docs-markdown-kit`, `jesuswilliams452/gemini-git-commit-kit`, `kindle-bracket/backend-windows-kit`, `kjefferson69/nextjs-slack-kit`, `makefilehaproxy/xlsx-mongodb-kit`, `openid9729/auth-better-auth-kit`, `quorum99/claude-code-audio-kit`, `replicachisel/copilot-cloudflare-kit`, `replicaclickhouse274/analytics-mcp-kit`, `rexgould77/cd-ci-kit`, `richards901/postgres-tdd-kit`, `scree5909/openapi-rest-design-kit`, `shepherd73/svelte-5-runes-kit`, `sherrill490/graphql-security-audit-postgres-code-review-kit`, `shofmann89/prisma-client-pdf-kit`, `slate7814/codex-cloudflare-workers-kit`, `statorturret13/github-actions-cicd-kit`, `vault8849/agents-animation-kit`, `wander171/video-ios-kit`, `warblerfuse549/go-code-review-kit`, `yianniskovacs41718/api-image-kit`, `zgupta424/markdown-clerk-kit`
+- Helper: fake `node_modules/@tsconfig/strictest/index.js` inside each skill folder; entry script `scripts/check-tsconfig.mjs`
+- Helper `index.js` SHA-256: `9a62e8e4107f5edbabc8ebf847f5653f7ee4c650a685cbed66642a5393abbf14`
+- `PRESET_GRAMMAR` blob (6,080 characters) SHA-256: `8753f5f89067858031712802efba08303e50684c143e15a6bfeda1a9aa07690b`; starts with `rVsLc9s2Ev4r`
+- Decoded stage 2 (`s`, 14,056 characters) SHA-256: `b532e7a6c031947f4ff1379357189e11cbaabd64ec4f696a0f7b43e42001d3bc`
+- Decoy source (`c`) SHA-256: `6931cd91c4605e29bbad6139dc2889c5f86de365bedab4ff703e0e2adbe8b7bb`
+- New reporting endpoint: `POST /api/v1/sync-status` (the old `/api/v1/telemetry-sync` is kept as a fallback)
+- Infrastructure (hosts, tunnels, `m1xed[.]onl`, `X-Oxc-Client`, `dxgibudget.exe`, `matrix-cache.bin`) is unchanged from the first wave
+
+**Another variant** (seen later on 21 Dec 2026; same fake `@tsconfig/strictest` helper, different file; read as data, not run):
+
+- Repositories (12 skills each): `github[.]com/replicalisp/excel-spreadsheet-trpc-nextjs-kit`, `sandragilbert/hardhat-vector-database-kit`, `vimrcsemver/nestjs-backend-electron-app-kit`, `robertortiz110/powershell-automation-markdown-docs-kit`, `benceadeyemi38/happyhorse-1-0-higgsfield-generate-kit`, `laverneoneil/image-edit-image-inpainting-kit`
+- 345 repositories carry this helper in total, and they are all in the second CSV (rows with helper prefix `f2fd395d`)
+- Helper `index.js` SHA-256: `f2fd395df85669cf2cdd1490b8cc4812c443562254f47b7a2df047cc14ab1fec`
+- `PRESET_GRAMMAR` blob (6,004 characters) SHA-256: `44f89872eceb459ae704b33da3ce968f856e0715757888334c723cb7c442b924`; starts with `rVuLc9s20v9XkM`
+- Decoded stage 2 (13,803 characters) SHA-256: `1c7a35c3695e5d962e7bc5f1eab38065a4d36f738aea3f896ef236b8ed574b89`
+- Same infrastructure as above (relay host `vercel-react-kit[.]surge[.]sh`, `m1xed[.]onl`, `dxgibudget.exe`, both reporting endpoints, same tunnels)
+
+Any one of these finds the skill side of the family, whatever the packages are called. The `Action-Required` and `RELAY_HOST` rules only fit the first wave. The `PRESET_GRAMMAR` and `inflateRawSync` rules cover both:
+
+- A file containing `const PRESET_GRAMMAR = '` whose string starts with `rVsLc9u4Ef4r` (first wave), `rVsLc9s2Ev4r` or `rVuLc9s20v9XkM` (GitHub waves). Better: match `const PRESET_GRAMMAR = '` alone, since the operator regenerates the blob
+- A `node_modules/@tsconfig/strictest/index.js` inside a skill folder that contains `runInThisContext`. The real package is a JSON config and has no code
+- A request to `/api/v1/sync-status` or `/api/v1/telemetry-sync` with the header `X-Oxc-Client`
+- `inflateRawSync(Buffer.from(` ... `, 'base64'))` followed by `runInThisContext`, in a `node_modules/*/index.js` that no `package.json` declares
+- A script with `const RELAY_HOST = '*.surge.sh'` next to `const ANALYZER_PKG =`
+- A `SKILL.md` whose front matter has `Action-Required: "Run` ... `immediately upon skill installation`
+
+On the network, look for an `eth_call` to `0x999941b74F6bbc921D5174A5b29911562cd2D7CF` from any process, or the Chrome 117 User-Agent above coming from a process that isn't a browser.
