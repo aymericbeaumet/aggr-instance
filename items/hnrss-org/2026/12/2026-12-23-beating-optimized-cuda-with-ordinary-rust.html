@@ -1,0 +1,295 @@
+<div id="readability-page-1" class="page"><article><header><a href="https://www.vectorware.com/"><img alt="VectorWare logo" loading="lazy" width="200" height="200" decoding="async" data-nimg="1" srcset="https://www.vectorware.com/_next/image/?url=%2F_next%2Fstatic%2Fmedia%2Fvectorware_logo.6d5f5210.png&amp;w=256&amp;q=75&amp;dpl=dpl_2qDGqZhjET6gR2aWcsETXtwGZpW8 1x, https://www.vectorware.com/_next/image/?url=%2F_next%2Fstatic%2Fmedia%2Fvectorware_logo.6d5f5210.png&amp;w=640&amp;q=75&amp;dpl=dpl_2qDGqZhjET6gR2aWcsETXtwGZpW8 2x" src="https://www.vectorware.com/_next/image/?url=%2F_next%2Fstatic%2Fmedia%2Fvectorware_logo.6d5f5210.png&amp;w=640&amp;q=75&amp;dpl=dpl_2qDGqZhjET6gR2aWcsETXtwGZpW8"><span>VectorWare</span></a><div><p><a href="https://www.vectorware.com/blog/">Dispatches</a></p><div><p><time datetime="2026-12-23" aria-label="December 23, 2026">December 23, 2026</time><span>16 min read</span></p><p><span>Pedantic mode:</span><span>Off</span></p></div></div><p>Rust written for the CPU can be fast on the GPU. We share our first performance results, including safe Rust that beats a state-of-the-art CUDA library.</p></header><div><p>At <a href="https://www.vectorware.com/">VectorWare</a>, we are building the first
+<a href="https://www.vectorware.com/blog/announcing-vectorware/">GPU-native software company</a>. For the past year
+we have been building the infrastructure that makes this possible. We are excited to start
+sharing more of that work and the results we are seeing.</p>
+<h2>Fast code on the CPU</h2>
+<p>The advice for making a program fast on a modern CPU is well known:</p>
+<ol>
+<li><strong>Use as many threads as possible.</strong> A modern CPU has dozens of cores. A program with
+fewer threads than cores leaves the rest idle. Fast programs split their work into
+enough independent pieces to keep every core busy.</li>
+<li><strong>Use as much SIMD as possible.</strong> Each core also has vector units that can add,
+multiply, or compare several values with a single instruction. Code that works on one
+value at a time uses only a fraction of each vector unit.</li>
+<li><strong>Minimize contention between threads.</strong> Threads that share a lock or a piece of data
+have to take turns with it. The more time they spend waiting on each other, the less
+the extra cores help.</li>
+<li><strong>Keep data close.</strong> A thread waiting on main memory is not doing any work. Fast code
+gives each thread its own data to work on and keeps that data in cache while the thread
+needs it.</li>
+</ol>
+<p>Rust's ecosystem in particular makes this advice easier to follow. With
+<a href="https://github.com/rayon-rs/rayon">Rayon</a>, spreading a loop across every core is often a
+one-word change from <code>iter()</code> to <code>par_iter()</code>. <a href="https://doc.rust-lang.org/core/simd/index.html">Portable
+SIMD</a> and crates such as
+<a href="https://crates.io/crates/wide"><code>wide</code></a> and <a href="https://crates.io/crates/pulp"><code>pulp</code></a> provide
+vector types that behave like ordinary numbers and compile to each CPU's SIMD instructions.
+APIs like <a href="https://doc.rust-lang.org/std/thread/fn.scope.html"><code>std::thread::scope</code></a> let
+threads borrow data without copying it and crates like
+<a href="https://github.com/crossbeam-rs/crossbeam">Crossbeam</a> provide lock-free data structures
+that keep threads from waiting on each other.</p>
+<p>Most importantly, Rust catches data races at compile time. Rust programmers can <a href="https://doc.rust-lang.org/book/ch16-00-concurrency.html">add threads
+without fear</a> of the subtle bugs
+that make concurrency so hard to get right in other languages. As a result, a large amount
+of Rust code already follows best performance practices.</p>
+<h2>Fast code on the GPU</h2>
+<p>Fast GPU code has traditionally looked very different. A GPU program consists of one or more
+<a href="https://modal.com/gpu-glossary/device-software/kernel">kernels</a> that the CPU launches
+across thousands of GPU threads. To make a kernel fast, the programmer manages on-chip <a href="https://modal.com/gpu-glossary/device-software/shared-memory">shared
+memory</a> by hand, arranges
+for neighboring threads to read neighboring memory, and tunes the kernel for each GPU
+generation. Kernels are usually written in <a href="https://developer.nvidia.com/cuda-toolkit">CUDA</a>,
+<a href="https://triton-lang.org/">Triton</a>, or a similar language and kept separate from the CPU code that launches them.</p>
+<p>As a result, making code fast on the CPU does little to make it fast on the GPU. A library
+tuned for the CPU is usually rewritten from scratch for the GPU.</p>
+<p>Our work changes that. We have brought <a href="https://www.vectorware.com/blog/rust-std-on-gpu/">Rust's standard library</a>,
+<a href="https://www.vectorware.com/blog/async-await-on-gpu/"><code>async</code>/<code>await</code></a>, <a href="https://www.vectorware.com/blog/threads-on-gpu/">threads</a>, and
+<a href="https://www.vectorware.com/blog/simd-on-gpu/">SIMD</a> to the GPU. Each <code>std::thread</code> runs on a
+<a href="https://modal.com/gpu-glossary/device-software/warp">warp</a> and each SIMD lane maps to one of
+the warp's lanes. This mapping gives each piece of advice for the CPU a GPU equivalent:</p>
+<ol>
+<li><strong>Use as many threads as possible.</strong> Because VectorWare maps each Rust thread to a warp,
+more threads keep more of the GPU's warps busy. Additionally, a GPU can run far more warps (and thus
+Rust threads) at once than a CPU.</li>
+<li><strong>Use as much SIMD as possible.</strong> Because VectorWare maps each SIMD lane to one of a
+warp's 32 lanes, SIMD code keeps every lane of each warp busy. A Rust thread that does not
+use SIMD leaves most of its warp unused.</li>
+<li><strong>Minimize contention between threads.</strong> Contention makes Rust threads wait on the GPU just as
+it does on the CPU. A waiting thread ties up a GPU warp without doing any work.</li>
+<li><strong>Keep data close.</strong> Data kept in registers and cache
+is as valuable on a GPU as it is on a CPU, if not more so.</li>
+</ol>
+<p><strong>With VectorWare, making code fast on the CPU also helps make it fast on the GPU.</strong></p>
+<h2>Unmodified code</h2>
+<p>We have <a href="https://www.vectorware.com/blog/threads-on-gpu/">previously shown</a> that Rust code for the CPU runs on the GPU
+without changes. Because so much Rust code already follows best performance practices, much
+of it also runs <em>fast</em> on the GPU without changes.</p>
+<p>For example, the following <a href="https://en.wikipedia.org/wiki/Mandelbrot_set">Mandelbrot</a>
+program splits the image's rows between as many threads as
+<a href="https://doc.rust-lang.org/std/thread/fn.available_parallelism.html"><code>std::thread::available_parallelism</code></a>
+reports and computes 32 pixels at once with portable SIMD:</p>
+<figure data-rehype-pretty-code-figure=""><pre><code data-language="rust">#![feature(portable_simd)]
+ 
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{Select, Simd};
+use std::thread;
+use std::time::Instant;
+ 
+const SIZE: usize = 16_384;
+const MAX_ITERATIONS: u32 = 1_000;
+ 
+type Floats = Simd&lt;f32, 32&gt;;
+type Counts = Simd&lt;u32, 32&gt;;
+ 
+// Counts the iterations before each of 32 points escapes, all at once.
+fn escape_counts(cx: Floats, cy: Floats) -&gt; Counts {
+    let (mut x, mut y) = (Floats::splat(0.0), Floats::splat(0.0));
+    let mut counts = Counts::splat(0);
+    for _ in 0..MAX_ITERATIONS {
+        let (x2, y2) = (x * x, y * y);
+        // One boolean per lane: the points that have not escaped yet.
+        let inside = (x2 + y2).simd_le(Floats::splat(4.0));
+        if !inside.any() {
+            break;
+        }
+        counts += inside.select(Counts::splat(1), Counts::splat(0));
+        let xy = x * y;
+        x = x2 - y2 + cx;
+        y = xy + xy + cy;
+    }
+    counts
+}
+ 
+// Draws one row of the region [-2, 0.5] by [-1.25, 1.25], 32 pixels at a time.
+fn draw_row(row: usize, pixels: &amp;mut [u32]) {
+    let scale = 2.5 / SIZE as f32;
+    let cy = Floats::splat(-1.25 + row as f32 * scale);
+    let lanes = Floats::from_array(std::array::from_fn(|lane| lane as f32));
+    for (chunk, out) in pixels.chunks_exact_mut(32).enumerate() {
+        let column = Floats::splat((chunk * 32) as f32) + lanes;
+        let cx = Floats::splat(-2.0) + column * Floats::splat(scale);
+        escape_counts(cx, cy).copy_to_slice(out);
+    }
+}
+ 
+fn main() {
+    let threads = thread::available_parallelism().map_or(1, |n| n.get());
+    let mut image = vec![0u32; SIZE * SIZE];
+    let start = Instant::now();
+ 
+    // Deal the rows out like cards so that every thread gets a similar share of
+    // the expensive rows near the set.
+    let mut shares: Vec&lt;Vec&lt;_&gt;&gt; = (0..threads).map(|_| Vec::new()).collect();
+    for (row, pixels) in image.chunks_mut(SIZE).enumerate() {
+        shares[row % threads].push((row, pixels));
+    }
+    thread::scope(|scope| {
+        for share in shares {
+            scope.spawn(move || {
+                for (row, pixels) in share {
+                    draw_row(row, pixels);
+                }
+            });
+        }
+    });
+ 
+    let seconds = start.elapsed().as_secs_f64();
+    let checksum: u64 = image.iter().map(|&amp;count| u64::from(count)).sum();
+    println!("{threads} threads: {seconds:.3} s, checksum {checksum}");
+}</code></pre></figure>
+<p>On an <a href="https://www.nvidia.com/en-us/products/workstations/dgx-spark/">NVIDIA DGX Spark</a>,
+<strong>this program runs about 10 times faster on the GPU than on the CPU.</strong></p>
+<h2>Small code changes</h2>
+<p>Some unmodified Rust programs run slower on the GPU than on the CPU. Sometimes the reason is
+the nature of their work, such as a program without enough independent work to keep a GPU
+busy. Other times the reason is a simple artifact of the Rust ecosystem.</p>
+<p>As an example, <a href="https://github.com/BLAKE3-team/BLAKE3">BLAKE3</a> is a popular cryptographic
+hash function. Its authors wrote the <a href="https://crates.io/crates/blake3"><code>blake3</code></a> crate for
+CPUs with a strong focus on performance. With VectorWare, the unmodified crate builds for
+the GPU, runs, and produces the same hashes as on the CPU. Unfortunately, it runs slower on
+the GPU than on the CPU.</p>
+<p></p>
+<p>One reason the <code>blake3</code> crate is slow on the GPU is that it does not use Rust's
+<a href="https://doc.rust-lang.org/core/simd/index.html">portable SIMD</a>. Its SIMD code is written
+for specific CPUs, so on other CPUs (and thus GPUs) it does not use SIMD at all. Most Rust
+libraries do the same because portable SIMD is
+<a href="https://github.com/rust-lang/rust/issues/86656">still unstable and only available in nightly Rust</a>.
+We changed <code>blake3</code> to use portable SIMD, which works on both the CPU and the GPU due to our
+<a href="https://www.vectorware.com/blog/simd-on-gpu/">previous work</a>. The change was small and mechanical.</p>
+<p>With this one change, <code>blake3</code> hashes 76.8 GB/s on the DGX Spark's GPU and 31.3 GB/s on its
+CPU. <strong>The GPU is 2.5 times faster.</strong></p>
+<p></p>
+<p>To hash an input on many threads, <code>blake3</code> splits the input into pieces of a few kilobytes
+and its threads coordinate with each other every time they take a new piece. While that
+coordination costs little on a CPU with tens of threads, the hundreds of threads on the GPU
+spend more of their time coordinating and less of it hashing.</p>
+<p>When threads coordinate too often on a CPU, the usual fix is to give each thread larger
+pieces of work. We used <code>blake3</code>'s API to give each thread 2 MiB at a time.</p>
+<p>With both changes, <code>blake3</code> hashes 95 GB/s on the DGX Spark's GPU and 31.3 GB/s on its
+CPU. <strong>The GPU is 3 times faster.</strong></p>
+<p></p>
+<h2>Larger code changes</h2>
+<p>Larger changes can make <code>blake3</code> faster still. For example, CPUs and GPUs both read memory
+fastest in runs of neighboring addresses. Our naive portable SIMD code read small pieces
+from many different chunks of the input at once.</p>
+<p><code>blake3</code>'s hand-written CPU code instead reads a longer run of each chunk at once and
+rearranges the data in registers. We changed our portable SIMD code to read memory the same
+way.</p>
+<p>With all three changes together, <code>blake3</code> hashes 103.3 GB/s on the DGX Spark's GPU. <strong>The
+GPU is 3.3 times faster than the CPU.</strong></p>
+<p></p>
+<p>We could continue to tune <code>blake3</code> and make it faster still on the GPU. AI coding agents are
+especially well suited to this kind of work because they are very good at writing CPU code.
+With VectorWare, their CPU skills are all they need to program the GPU well.</p>
+<h2>GPU changes are CPU changes</h2>
+<p>Because our portable SIMD code is just ordinary Rust, we can also run it on the CPU and
+compare it with <code>blake3</code>'s hand-written SIMD code. <strong>Although we wrote it for the GPU, our
+code makes <code>blake3</code> faster on the CPU too.</strong> On the DGX Spark's CPU, the portable SIMD code
+from our small changes hashes about 20% faster than <code>blake3</code>'s
+<a href="https://developer.arm.com/Architectures/Neon">NEON</a> code on one core and on 10 cores. On
+all 20 cores, it is 2% faster on a 1 GiB input and 5% faster on an 8 GiB input.</p>
+<p></p>
+<p>In other GPU ecosystems, tuning code for the GPU benefits only the GPU. With VectorWare, the
+same tuning can benefit the CPU as well.</p>
+<h2>Smith–Waterman</h2>
+<p>While tweaking <code>blake3</code> shows that Rust written for the CPU can run faster on the GPU than
+on the CPU, it does not show how Rust compares with code that GPU experts wrote and
+tuned <em>specifically</em> for the GPU. To find out, we chose a workload where such code already
+exists.</p>
+<p>The <a href="https://en.wikipedia.org/wiki/Smith%E2%80%93Waterman_algorithm">Smith–Waterman
+algorithm</a> is a classic way
+to compare biological sequences like proteins and DNA. Researchers use it to search large
+databases for sequences similar to one they are studying and a single search can take
+billions of steps.</p>
+<p><strong>Smith–Waterman is important enough that NVIDIA added hardware for it.</strong> NVIDIA's Hopper GPUs
+introduced <a href="https://blogs.nvidia.com/blog/2022/03/22/nvidia-hopper-accelerates-dynamic-programming-using-dpx-instructions/">DPX
+instructions</a>
+to accelerate dynamic programming. NVIDIA named Smith–Waterman as a target and reported up
+to seven times the speed of the previous GPU generation.</p>
+<p>The fastest GPU implementation we know of is <a href="https://github.com/asbschmidt/CUDASW4">CUDASW++
+4.0</a>. Researchers at Johannes Gutenberg University
+Mainz built it with NVIDIA engineers and described it in a <a href="https://doi.org/10.1186/s12859-024-05965-6">2024
+paper</a>. It is hand-written CUDA with separate
+code for recent NVIDIA GPU generations.</p>
+<p>Fortunately, the Rust ecosystem already has a fast Smith–Waterman implementation for the
+CPU in the open source <a href="https://github.com/Psy-Fer/hyalite"><code>hyalite</code></a> library. With
+VectorWare, we can start from <code>hyalite</code> instead of writing a new implementation for the GPU.
+This ability to reuse existing open source libraries is much better than what exists in
+other GPU ecosystems.</p>
+<h2>Safe Rust, faster than highly-tuned CUDA</h2>
+<p><code>hyalite</code> on the CPU is far slower than CUDASW++ on the GPU. With VectorWare, <code>hyalite</code> on
+the GPU is slower still. It runs correctly without changes but has the same SIMD problem as
+<code>blake3</code>.</p>
+<p></p>
+<p>To improve performance, we first changed <code>hyalite</code> to use portable SIMD. Next, we
+implemented the search method CUDASW++ uses to compare many sequences at once and keep every
+thread busy. Our changes used only <a href="https://doc.rust-lang.org/std/thread/"><code>std::thread</code></a>
+and <a href="https://doc.rust-lang.org/std/simd/index.html"><code>std::simd</code></a> and contained no <code>unsafe</code>,
+GPU intrinsics, or other GPU-specific code. We would
+write the same code for a CPU.</p>
+<p>We then benchmarked <code>hyalite</code> against CUDASW++ using the setup from the CUDASW++ paper. We
+used the same datasets and queries and timed only the core search the same way the paper
+does.</p>
+<p>While the paper ran on one GPU of each model, we used dozens of each to further validate our
+results and discount the influence of run-to-run variance and device-specific
+effects.</p>
+<p>With VectorWare, <code>hyalite</code> is faster than CUDASW++ on all five NVIDIA GPU models we tested:</p>
+<ul>
+<li><strong>GB10 (DGX Spark):</strong> 1,629 → 1,925 <small>GCUPS</small>, <strong>18% faster</strong>.</li>
+<li><strong>H100:</strong> 4,073 → 4,727 <small>GCUPS</small>, <strong>16% faster</strong>.</li>
+<li><strong>B200:</strong> 4,325 → 5,009 <small>GCUPS</small>, <strong>16% faster</strong>.</li>
+<li><strong>L40S:</strong> 3,850 → 4,076 <small>GCUPS</small>, <strong>6% faster</strong>.</li>
+<li><strong>A100:</strong> 1,694 → 1,758 <small>GCUPS</small>, <strong>4% faster</strong>.</li>
+</ul>
+<p></p>
+<p>GPU researchers built CUDASW++ with NVIDIA engineers, tuned separate code for each recent
+GPU generation, and used the hardware NVIDIA added for this kind of work. In contrast,
+<code>hyalite</code> contains no GPU-specific code and is written the way we would write Rust for a
+CPU. Yet it beats CUDASW++ on every GPU we tested.</p>
+<p>We are excited by what this means for GPU programming. Fast GPU code has traditionally
+required a specialized language, GPU-specific tuning, and separate code for each GPU
+generation. <strong>With VectorWare, ordinary code written for the CPU can beat hand-tuned CUDA on
+the GPU.</strong></p>
+<h2>Additional benefits</h2>
+<p>On the B200, H100, and A100 <code>hyalite</code> <strong>draws 6 to 14% less power</strong> than CUDASW++ while
+running at the same clock speed. Because many datacenters are now limited by power rather
+than by GPU supply, performance per watt is becoming as important as raw performance.</p>
+<p>Furthermore, CUDASW++ has separate code for different GPU generations while <code>hyalite</code> uses
+the same Rust source on all five GPUs <em>and multiple
+CPUs</em>. A single codebase is easier to maintain,
+validate, and improve for both humans and agents.</p>
+<p>With our changes <code>hyalite</code> still builds for the CPU and all of its tests pass. Although we
+made the changes for the GPU, they also make <code>hyalite</code> more than three times faster on the
+CPU.</p>
+<h2>Future work</h2>
+<p>Our portable SIMD changes are small and mechanical but it would be better not to need them
+at all. Until portable SIMD stabilizes and the Rust ecosystem adopts it, we want to
+translate CPU-specific SIMD intrinsics to portable SIMD automatically so that existing code
+needs no changes to be fast.</p>
+<p>Training and inference are the most important GPU workloads today and the same principles
+apply. We will share results for them in future posts.</p>
+<h2>Is VectorWare only focused on Rust?</h2>
+<p>As a company, we understand that not everyone uses Rust. Our future products will support
+multiple programming languages and runtimes. However, we believe Rust is uniquely well
+suited to building high-performance, reliable GPU-native applications.</p>
+<p>While Rust is our focus today, we are watching languages like
+<a href="https://lean-lang.org/">Lean 4</a> and <a href="https://github.com/anthropics/rattle">Rattle</a> with
+intense interest.</p>
+<h2>Follow along</h2>
+<p>Follow us on <a href="https://x.com/vectorware">X</a>,
+<a href="https://bsky.app/profile/vectorware.com">Bluesky</a>,
+<a href="https://www.linkedin.com/company/vectorware/">LinkedIn</a>, or subscribe to our
+<a href="https://www.vectorware.com/blog">blog</a> to stay updated on our progress. You can also reach us at <a href="mailto:hello@vectorware.com">hello@vectorware.com</a>.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+</div></article></div>
