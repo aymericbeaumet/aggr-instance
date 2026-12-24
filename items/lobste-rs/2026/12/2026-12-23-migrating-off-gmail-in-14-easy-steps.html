@@ -1,0 +1,158 @@
+<div id="readability-page-1" class="page"><div>
+<p>I’ve been a happy Gmail user since its beta phase of 2004.  However,
+in November 2026 Google decided to deprecate an essential feature for
+me, scheduled for removal in January 2027:
+sending mail via foreign SMTP servers.
+I need this since I use <code>leah@vuxu.org</code> as my main address, and if I
+can’t reply to mail with this as <code>From:</code> address, it’s of no use.</p>
+<p>I expected the writing on the wall already, as Google has a good track
+record of ruining all services they once were popular for, and already looked
+into alternative email hosting services back in 2024.
+(I have to say that the only real booboo Google had related to Gmail
+was in 2020, when they rejected mail to all mailboxes
+with “permanent” error status due to a temporary authentication system
+outage.)</p>
+<p>[Update 2026-12-24: Gmail has <a href="https://support.google.com/mail/answer/17101213?hl=en">reverted their
+decision</a> and
+decided to <strong>not drop</strong> sending via foreign SMTP by 2027.
+However, I already had planned and performed the migration,
+before learning about this, and have no reason to go back now.]</p>
+<p>My requirements were very simple: good IMAP support, and I wanted
+IPv6 support <em>on their MX</em>, which made the list extremely short: stick
+to Gmail or use <a href="https://mailbox.org/">mailbox.org</a>.
+Since mailbox.org has been around for over a decade and is in the hands
+of technically capable people, it was an easy choice.  With yearly payment
+it costs me 3€/month, which I consider decent for 20GB of mail space.
+(And additional cloud storage I don’t care for.)</p>
+<p>I thus signed up for mailbox.org and gave it a spin, and long story
+short, their web mailer is not so convincing (it lacks basic features like
+“go to next mail using a keyboard shortcut” or “show all starred
+mail”), but their IMAP works really well, which is good enough for me.</p>
+<h4>A short overview of my mail setup</h4>
+<p>Previously, all mail was stored on Gmail, and synced to my notebook
+using <a href="https://www.offlineimap.org/"><code>offlineimap</code></a> into a Maildir
+store.  There, I could work offline and locally with the mail using
+<a href="https://git.vuxu.org/mblaze/about/">mblaze</a>, or have a local Dovecot
+serve it to <a href="https://www.gnus.org/">Gnus</a> via IMAP.  (Why? Because
+Gnus is faster with IMAP than with Maildir.)</p>
+<p>I wanted to get rid of <code>offlineimap</code> and replace it with <code>mbsync</code>
+(from <a href="https://isync.sourceforge.io/">isync</a>), which is more efficient
+as it’s not written in Python.  I couldn’t do this before, because
+<code>mbsync</code> was too slow to use with Gmail’s IMAP, and ran into timeouts
+on my fairly large mailboxes.</p>
+<p>Ideally, I wanted to keep my Maildir store the same, replace <code>offlineimap</code>
+with <code>mbsync</code>, and replace Gmail’s IMAP server with mailbox.org’s.</p>
+<p>Luckily, I don’t really use Gmail labels, so it’s okay to treat
+IMAP folders as real folders.</p>
+<h4>A digression on IMAP semantics</h4>
+<p>IMAP is a session based mail access protocol, where the client
+<code>SELECT</code>s a mailbox to operate on the mails within.  To specify which
+mails you want to fetch, move or delete, you can identify them in two
+ways: message number or UID.  The message number goes from 1 to N for
+a mailbox with N messages.  However, the message number is not permanent:
+if you delete the message 6, the message 7 will instantly become the
+new message 6.  Since this is dangerous when multiple sessions access
+the same mailbox, most clients use UIDs instead: every mail stored in a
+mailbox gets a fresh, increasing UID.
+If you delete mails, the list of UID becomes non-contiguous.</p>
+<p><code>mbsync</code> works by computing a bijection between the UIDs on the server
+and UIDs on the local Maildir store.  By default, the UIDs on the
+local side is stored in the filename using a scheme like <code>,U=1234</code>.</p>
+<p>Here comes the problem: <code>offlineimap</code> uses the same UID storage
+scheme, but I think it stores the <em>IMAP-side</em> UID there.  Anyway, I
+had lots of mails with UIDs assigned already, and didn’t want <code>mbsync</code>
+to rename it.</p>
+<p>However, when <code>mbsync</code> initially syncs a folder, it starts by
+assigning <em>new</em> consecutive UIDs to all mails and then uploads them,
+creating the UID mapping.  (There’s another problem lurking here:
+<code>mbsync</code> assigns the fresh UIDs by sorting the Maildir filenames in a
+way incompatible with <code>offlineimap</code>‘s scheme, so the partial order
+given by the <code>offlineimap</code> UIDs is not preserved in the <code>mbsync</code> UIDs.
+This doesn’t sound so bad, as long as it preserves all mail, but is
+very annoying in practice: for example, in Gnus, the “show 100 more
+mails” feature uses the UID order, so if the UIDs are not related to
+delivery time, “old” messages appear all over the place.)</p>
+<p>It turns out, I could write <a href="https://leahneukirchen.org/patches/isync-1.5.1-uid-import-hack.patch">a small patch for
+<code>mbsync</code></a>
+to make it not assign new UIDs but keep the ones it already finds.
+<strong>This patch is only necessary for the import step;</strong> after the UID
+mapping is created you can use the regular upstream <code>mbsync</code> to keep
+the mailboxes up to date.</p>
+<h4>Migration steps</h4>
+<p>To perform the migration, I did the following steps in order:</p>
+<ol>
+<li>
+<p>The day before: decrease DNS TTL for MX records and SPF TXT on <code>vuxu.org</code>.</p>
+</li>
+<li>
+<p>Setup the domain on mailbox.org, which requires adding a TXT record
+to DNS for validation.</p>
+</li>
+<li>
+<p>Change the mailbox.org default address to <code>leah@vuxu.org</code>, which is
+the new username you have to use for IMAP and SMTP AUTH.</p>
+</li>
+<li>
+<p>Add all mailbox aliases you want to mailbox.org.</p>
+</li>
+<li>
+<p>Export the Gmail mail filters as XML, and use
+<a href="https://github.com/tomrittervg/gmail-to-sieve"><code>gmail-to-sieve</code></a> to
+convert them to Sieve syntax.  Patch <code>gmail-to-sieve</code> to ignore stuff it can’t parse.</p>
+<p>Remove obsolete crud rules of the last 20 years.
+Use Emacs <code>M-x manage-sieve</code> and upload them to mailbox.org.</p>
+</li>
+<li>
+<p>Delete all mail already on mailbox.org (or move to a new folder that doesn’t exist locally), so INBOX is empty.</p>
+</li>
+<li>
+<p>Disable Postfix on <code>vuxu.org</code>, so no new mail arrives during the next steps.</p>
+</li>
+<li>
+<p>Final sync from Gmail to local Maildir using <code>offlineimap</code>.</p>
+</li>
+<li>
+<p>Backup and archive the local Maildir.</p>
+</li>
+<li>
+<p>Import the Maildir to mailbox.org using patched <code>mbsync</code>
+(which took &lt;2h for 430k mails totalling ~12 GB,
+on a line with 40mbit uplink).</p>
+</li>
+<li>
+<p>Add new MX, DKIM, DMARC records to vuxu.org.  Now new mail can arrive.</p>
+</li>
+<li>
+<p>Enable mail forwarding on Gmail, so mails to the legacy Gmail address arrive at the new inbox.</p>
+</li>
+<li>
+<p>Relax DNS TTL again when everything works fine.</p>
+</li>
+<li>
+<p>Make my local OpenSMTPd relay to mailbox.org by default instead of gmail.com.
+Keep the old Gmail relay config for mails with <code>From: ...@gmail.com</code>.</p>
+</li>
+</ol>
+<p>(It would have been possible to do this without downtime, but mail is
+robust enough a few hours of downtime don’t hurt.)</p>
+<h4>Benefits of the migration</h4>
+<p><code>mbsync</code> is a lot faster than <code>offlineimap</code> (also the mailbox.org IMAP
+is <em>a lot</em> snappier than Gmail’s).  A sync takes roughly 4s now,
+instead of 40s previously.</p>
+<p>I can remove my murky mail forwarding setup <em>into</em> Gmail which ran on
+ancient Postfix and PostSRSd, from a host which had no DKIM or DMARC.
+(Sounds awful but to the best of my knowledge no mail was lost!)</p>
+<p>By the way, the default Android Gmail also works okay with the IMAP account.
+I had occasional fetching errors which resolved on their own by waiting long enough…
+Note that the “Unread” and “Starred” views only operate on mail that has been fetched already,
+which is a bit surprising.</p>
+<p>As you can guess, all of this was a big pain, but I’m happy with the
+final outcome and it works a fair bit better than before.</p>
+<p>Some issues remain: search in the web mailer sometimes times out.
+Also the search itself is pretty bad, there seems to be no proper stemming or lemmatization.
+I’ll probably investigate local search engines for this.</p>
+<p>mailbox.org doesn’t automatically save all mail sent via SMTP into the
+Sent folder, so you need to configure your MUAs to do this.</p>
+<p><small>NP: Simon Joyner—There Will Be a Time</small></p>
+
+</div></div>

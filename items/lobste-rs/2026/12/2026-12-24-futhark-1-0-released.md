@@ -1,0 +1,63 @@
+---
+title: Futhark 1.0 released
+link: https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html
+source: lobste-rs
+published: 2026-12-24T11:49:05Z
+updated: 2026-12-24T11:49:05Z
+first_seen: 2026-12-24T22:44:51.721847881Z
+authors:
+- futhark-lang.org by athas
+labels:
+- programming
+summary: Comments
+content: extracted
+html: 2026-12-24-futhark-1-0-released.html
+---
+
+I just tagged the release of Futhark 1.0 (technically 1.0.1 due to versioning policies). The [changes made in this release](https://github.com/diku-dk/futhark/releases/tag/v1.0.1) are not that significant, so that is not the focus of this post. Instead I will go over my thoughts on why we finally decided to increment the major version number, and reflect a bit on the future of Futhark in a world where human intellectual effort is less significant.
+
+### [The new release](https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html#the-new-release "the-new-release")
+
+I do not consider myself one of those programmers who are afraid to label their software 1.0. Yet at the same time, almost ten years have passed [since version 0.1.0](https://futhark-lang.org/blog/2017-10-04-futhark-0.1.0-released.html). Why this reluctance to increment a number? I am unsure whether I ever put it down in writing, but my intent was always to release 1.0 when we were able to compile all Futhark programs to GPU code. This does not mean the absence of all bugs, nor even that there are no *known* bugs, but merely that our compilation scheme can *in principle* handle any well-typed program. While Futhark has been able to compile *most* programs to GPU code since it was first unleashed on the world, it was unable to properly cope with programs of this form:
+
+```
+map (\n -> i64.sum (iota n)) ns
+```
+
+Because this program constructs an array of size `n` where `n` varies for every iteration of the `map`, this is an instance of *nonuniform nested parallelism*. Until [recent work by Amirreza Hashemi](https://futhark-lang.org/blog/2026-07-31-full-flattening.html), the compiler would often refuse to compile such programs to GPU code. While the CPU backends worked fine, I know full well that it is Futhark’s GPU capabilities that are the most compelling aspect of Futhark. Hence, a reasonable 1.0 requirement seemed to be that every Futhark program that passes the type checker should in principle be compilable to GPU code. (At least as long as you are not using [the WebGPU backend](https://futhark-lang.org/blog/2026-12-04-webgpu.html), which still has many restrictions.)
+
+Yet I am aware of the symbolism of a 1.0 release. Once it became clear that we would soon fulfill my made-up technical goals, I decided to actually pursue those parts of the language design where I suspected we might have gaps. The intent is that Futhark code that works with 1.0 will remain working for a long time. This is the reason for this year’s flurry of work on things like [rewriting the type checker](https://futhark-lang.org/blog/2026-07-21-rewriting-the-type-checker.html), [reworking the system for in-place updates](https://futhark-lang.org/blog/2026-09-22-aliasing.html), and even fiddling with [integer division](https://futhark-lang.org/blog/2026-10-14-defining-division.html). It turned out that the changes [did not really affect the language much](https://futhark-lang.org/blog/2026-10-11-what-we-did-about-aliasing.html), although a few holes in the type system were patched, which broke programs that relied on them. But the Futhark that we release as 1.0 is really a very similar language to the one we have been releasing for the past several years.
+
+In the interest of not supporting dubious features indefinitely, I also took a hard look at whether to cut anything from the language and its tools. The only thing of note that I removed is [FutharkScript](https://futhark-lang.org/blog/2021-01-18-futharkscript.html), which was [replaced with normal interpreted Futhark extended with magical IO operations](https://futhark-lang.org/blog/2026-10-08-end-of-futharkscript.html). Were it not for the looming 1.0 release, I might have let this one cook for a little longer, as it definitely has some sharp edges remaining.
+
+While Futhark remains a research compiler and hence cannot be expected to be as stable as a compiler maintained by a full-time team, I do expect Futhark 1.0 will be a reasonably stable target for programmers. Give it a shot!
+
+### [The future](https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html#the-future "the-future")
+
+While 1.0 may represent the culmination of the first phase of language design, we do not intend to stop working on the compiler. We have many research ideas left to pursue that do not require modifying the source language.
+
+But there is really no avoiding the elephant in the room. What is the role of a research project such as Futhark in an age of AI? The following are by necessity my own thoughts, and they may not be shared by every contributor to Futhark. They are also not particularly well-informed thoughts - while I do have experience working with AI tools, I do not consider myself an expert user. I have concerns, hopes, and fears about the larger impact that AI will have on society, but I do not believe that I have more to contribute than the average thoughtful academic. For this reason I will not speculate on the general impact of these tools on software engineering - the Internet is full of people who are more confident than I in their speculation on the topic - but instead focus narrowly on Futhark specifically.
+
+Like many mathematicians and computer scientists, I must consider how to think and act when things that were once difficult are now easy. What is now worth spending my life on? Previously, I considered that much of my value as a part of the research community was in my tenacity, stubbornness, and effort expended in providing solutions to technical problems - such as the implementation of the Futhark compiler, its ongoing maintenance and improvement, and responsiveness to bug reports. It is unclear to me whether that still makes me valuable, even if I still enjoy the activity.
+
+#### [On functional array programming](https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html#on-functional-array-programming "on-functional-array-programming")
+
+First, I remain convinced that functional array programming is worthwhile. Not only is it simply an enjoyable paradigm for thinking about (some) problems, but it also has compelling properties such as determinism and simple dynamic behaviour. These properties remain useful for both people and machines. In particular, array programs tend to require only relatively simple hardware facilities, which makes it possible to construct more energy-efficient machines. The current energy-efficiency gap between GPUs and CPUs is one example of this, but I believe it is a fundamental quality of the paradigm. I am convinced that the array-oriented view of the world has an intrinsic and lasting quality, and that even in the hypothetical future where human coding becomes unnecessary, array languages remain effective specification languages - [which is also how they began](https://dl.acm.org/doi/10.1145/358896.358899).
+
+#### [On the Futhark programming language](https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html#on-the-futhark-programming-language "on-the-futhark-programming-language")
+
+Second, I think Futhark is a *good* language for expressing functional array algorithms. It is not perfect, and in particular has restrictions that in some cases prevent the most natural expression of an algorithm, mainly due to not allowing irregular or recursive nesting of data. Some of its features are unusual and important. For all their limitations, the [size-dependent types](https://futhark.readthedocs.io/en/latest/language-reference.html#size-types) are very practical for expressing many common shape invariants in array programs, which means errors are caught at compile-time instead of at run-time (or at least explicitly swept under the rug with a [size coercion](https://futhark-lang.org/examples/size-coercions.html)). Further, Futhark has all the standard features such as polymorphism, higher-order functions, and a module system, allowing the construction of generic and reusable code. Finally, Futhark’s [system for in-place updates](https://futhark-lang.org/blog/2026-09-22-aliasing.html) provides a supremely useful “escape hatch” to express algorithms that need some form of imperative-ish behaviour in order to obtain the right asymptotic efficiency. In classic functional languages, such situations are usually handled with more sophisticated data structures, almost always tree-based, but such data structures do not fit within the paradigm of array programming. I once believed that Futhark’s in-place update system was mostly a concession to sequential innermost loops, but now I am convinced that it is also necessary for nontrivial parallel programming.
+
+#### [On the Futhark compiler](https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html#on-the-futhark-compiler "on-the-futhark-compiler")
+
+My greatest uncertainty relates to the Futhark compiler itself. I believe the compiler is of high quality, particularly by the standards of research software. But I have no reason to believe that an even better compiler could not be written by an agent with sufficient tokens. It could certainly be written by a team of human experts with sufficient time and funding. For now, most such AI-driven language developments seem to focus on supplanting Rust, but it is inevitable that someone will begin to ponder array compilers. The Futhark compiler is conventionally designed and implemented, and certainly not formally verified. Formal verification of the compiler is something that we realistically cannot accomplish through purely human effort, but which is likely doable with AI assistance. I am proud of the work that I and others have put into the compiler, and I intend to keep working on it, but perhaps the promise of care and maintenance carries less value than it used to.
+
+Maybe it is even the case that compilers for languages like Futhark are unnecessary in the future. From a semantic perspective, functional array programming is nothing special. Why not just write your program in Haskell, Lean, OCaml, or anything else that can express `map`/`scan`/`reduce`, and then have an LLM translate that program to semantically equivalent CUDA code? Personally I do not think we will reach that point anytime soon, if only because a dedicated compiler will always be much faster at performing this translation than an LLM, and considerably more reliable.
+
+#### [Conclusions](https://futhark-lang.org/blog/2026-12-24-futhark-1.0-released.html#conclusions "conclusions")
+
+So where does all this leave us? I still enjoy functional array programming, and I do enjoy working on the Futhark compiler. But I also enjoy doing things that are worthwhile, where I feel I am *contributing* in some sense. The [university](https://diku.dk) I work at gives researchers enormous freedom in what we work on, but I also feel a sense of responsibility not to squander that freedom (and the tax money that funds it) on scientifically irrelevant hobby activities.
+
+I am not yet sure what I will do, and to be honest, I am more anxious about it than I am able to express in text. It seems likely that I may focus more on parallel algorithms and array programming theory, and less on compiler implementation. As an example, my colleagues and I were quite energized by Oleg Kiselyov’s recent paper [Parallel Fun with Monoids](https://okmij.org/ftp/Algorithms/map-monoid-reduce.html), which inspired several blog posts by my PhD student Lilje Due ([1](https://liljedue.dk/blog/monoid-composition/), [2](https://liljedue.dk/blog/incscan-to-exscan/), [3](https://liljedue.dk/blog/maximum-subarray-sum/)). *This* work I really enjoy at an intellectual level, and I can also argue that it is useful. It is about developing interesting new mathematical ideas, and not so much about complicated implementation work (although [Martin Elsman](https://elsman.com/) is doing some interesting work on [monoid combinators as a Futhark library](https://github.com/diku-dk/monoidal)).
+
+But at least for now, Futhark and its compiler remain the most pleasant and effective tool for the kind of functional array programming that I like to do. I suggest you try it out for yourself, and come and [talk with us](https://futhark-lang.org/getinvolved.html) if you also enjoy this kind of programming and interacting with other people who also enjoy it.
