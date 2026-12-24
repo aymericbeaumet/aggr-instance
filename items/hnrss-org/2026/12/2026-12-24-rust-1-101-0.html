@@ -1,0 +1,185 @@
+<div id="readability-page-1" class="page"><div>
+      <p>The Rust team is happy to announce a new version of Rust, 1.101.0. Rust is a programming language empowering everyone to build reliable and efficient software.</p>
+<p>If you have a previous version of Rust installed via <code>rustup</code>, you can get 1.101.0 with:</p>
+<pre><code data-language="shellsession">$ rustup update stable</code></pre>
+<p>If you don't have it already, you can get <a rel="external" href="https://www.rust-lang.org/install.html"><code>rustup</code></a> from the appropriate page on our website, and check out the <a rel="external" href="https://doc.rust-lang.org/stable/releases.html#version-11010-2026-12-24">detailed release notes for 1.101.0</a>.</p>
+<p>If you'd like to help us out by testing future releases, you might consider updating locally to use the beta channel (<code>rustup default beta</code>) or the nightly channel (<code>rustup default nightly</code>). Please <a rel="external" href="https://github.com/rust-lang/rust/issues/new/choose">report</a> any bugs you might come across!</p>
+<h2 id="what-s-in-1-101-0-stable">
+What's in 1.101.0 stable</h2>
+<h3 id="configurable-default-compilation-profiles-in-cargo">
+Configurable default compilation profiles in Cargo</h3>
+<p>Rust 1.101 adds the <a rel="external" href="https://doc.rust-lang.org/stable/cargo/reference/config.html#buildprofile"><code>build.profile</code></a> setting to choose the default profile for
+most build commands, and <a rel="external" href="https://doc.rust-lang.org/stable/cargo/reference/config.html#installprofile"><code>install.profile</code></a> for <code>cargo install</code>.</p>
+<p>We are <a rel="external" href="https://github.com/rust-lang/cargo/issues/15931">exploring ways</a> to make the <code>dev</code> profile faster
+to build, such as generating less debuginfo by default. If you rely on a
+debugger, you can set <code>build.profile</code> to <code>"debug"</code> in <code>.cargo/config.toml</code> to
+keep full debugger support as we evolve the <code>dev</code> profile in future releases.</p>
+<h3 id="per-function-configurable-optimizations">
+Per-function configurable optimizations</h3>
+<p>Rust 1.101.0 stabilizes per-function controls on optimization strategy.
+This attribute currently comes in three forms: <code>#[optimize(size)]</code>, <code>#[optimize(speed)]</code> and <code>#[optimize(none)]</code>.</p>
+<p>In their current implementation, these attributes <em>only</em> affect optimized builds, and have no effect
+if optimizations are disabled (i.e. on <code>-C opt-level=0</code>).</p>
+<p>Like most optimization-related attributes and controls, these are hints to the
+compiler, and any specific results are not guaranteed by the language. For example,
+a speed-optimized function may sometimes be smaller than the same function
+marked for size optimization.</p>
+<pre><code data-language="rust">#[optimize(size)]
+fn make_me_small() {
+  // This function will be optimized to minimize code size, even if the program is optimized for speed.
+  // Useful for rarely called functions in performance-sensitive programs.
+}
+
+#[optimize(speed)]
+fn go_fast() {
+  // This function will be optimized to maximize speed, even if the program is optimized for size.
+  // Useful for very frequently called functions in otherwise size-constrained situations.
+}
+
+#[optimize(none)]
+fn debug_me() {
+  // This function will avoid most optimizations being applied.
+  // Useful to ease debugging of individual functions without slowing down the rest of the program.
+}</code></pre><h3 id="cargo-trim-paths-for-better-privacy-and-reproducibility">
+Cargo <code>trim-paths</code> for better privacy and reproducibility</h3>
+<p>Nearly a decade after <a rel="external" href="https://github.com/rust-lang/rust/issues/40552">the first request</a>,
+Cargo can now sanitize absolute paths in your build outputs.
+These paths may leak details like your username or home directory,
+and get in the way of reproducible builds.</p>
+<p>Rust 1.101 stabilizes the <a rel="external" href="https://doc.rust-lang.org/stable/cargo/reference/profiles.html#trim-paths"><code>trim-paths</code></a> Cargo profile setting from <a rel="external" href="https://rust-lang.github.io/rfcs/3127-trim-paths.html">RFC 3127</a>.
+For example, to opt in for release builds:</p>
+<pre><code data-language="toml">[profile.release]
+trim-paths = "object"</code></pre>
+<p>We are considering making <code>"object"</code> the default
+for some built-in profiles in a future release.
+If a debugger, profiler, crash reporter, or coverage tool
+doesn't work well with trimmed paths,
+please report in <a rel="external" href="https://github.com/rust-lang/cargo/issues/17586">this issue</a>.</p>
+<p>See the <a rel="external" href="https://doc.rust-lang.org/stable/cargo/reference/profiles.html#trim-paths">documentation</a> for other options, debugger support, and platform caveats.</p>
+<h3 id="cargo-fetches-with-the-git-cli-by-default">
+Cargo fetches with the <code>git</code> CLI by default</h3>
+<p>When fetching git dependencies, Cargo now uses the <code>git</code> CLI if it is
+installed, and falls back to the built-in git support if not. This means
+fetches respect more of your git setup, such as SSH configuration and
+authentication.</p>
+<p>Cargo plans to require <code>git</code> for git fetches in a future release. If you run
+into problems with this new default, you can temporarily switch back via
+<a rel="external" href="https://doc.rust-lang.org/stable/cargo/reference/config.html#netgit-fetch-with-cli"><code>net.git-fetch-with-cli=false</code></a>, and please report in <a rel="external" href="https://github.com/rust-lang/cargo/issues/17227">this issue</a>.</p>
+<h3 id="syncview-wrapper">
+<code>SyncView</code> wrapper</h3>
+<p>Rust's borrow checker helps prevent (among other things) data races by requiring references to be
+either <em>unique</em> (<code>&amp;mut T</code>) or <em>shared</em> (<code>&amp;T</code>). Shared references can be
+copied any number of times, since the view of the data will always be
+consistent if it doesn't change. Mutable references, on the other hand, require
+uniqueness to ensure that only one thing can modify the data at a time.</p>
+<p>However, this becomes a problem with certain types with <em>interior mutability</em>,
+where mutation is allowed regardless of whether references are unique or not.</p>
+<p>For single threaded code, <a rel="external" href="https://doc.rust-lang.org/stable/std/cell/index.html"><code>std::cell</code></a> provides abstractions for safe interior
+mutability. For multi threaded code, Rust requires that the <a rel="external" href="https://doc.rust-lang.org/stable/std/marker/trait.Sync.html"><code>Sync</code></a> trait is
+implemented in order to share a value across threads. This trait is unsafe to
+implement and requires the type to guarantee it prevents data races when shared
+(<code>&amp;T</code>) across threads.</p>
+<p>Normally, sharing interior-mutable values across threads requires atomics or mutexes, but these
+all have a runtime cost, and sometimes, we can genuinely avoid this cost. For
+example, what if we just "disabled" access to the non-<code>Sync</code> fields unless we
+actually had unique access? This is exactly what <code>SyncView</code> does:</p>
+<pre><code data-language="rust">use std::sync::SyncView;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+struct Inbox {
+    name: &amp;'static str,
+    receiver: SyncView&lt;Receiver&lt;u32&gt;&gt;,
+}
+
+impl Inbox {
+    fn name(&amp;self) -&gt; &amp;'static str {
+        self.name
+    }
+
+    fn recv(&amp;mut self) -&gt; u32 {
+        self.receiver.as_mut().recv().unwrap()
+    }
+}</code></pre>
+<p>Here, we have an <code>Inbox</code> whose name can be shared (<code>&amp;Inbox</code>) across threads,
+but whose actual messages cannot be read without a compile-time guarantee that
+only one thread is accessing the <code>Inbox</code>. For example, with <code>thread::scope</code>
+we can guarantee all the threads which had a reference to the inbox joined
+before a new thread can actually read the messages:</p>
+<pre><code data-language="rust">let (sender, receiver) = mpsc::channel();
+let mut inbox = Inbox { name: "jobs", receiver: SyncView::new(receiver) };
+sender.send(42).unwrap();
+drop(sender);
+
+thread::scope(|scope| {
+    let reader = scope.spawn(|| inbox.name());
+    assert_eq!(inbox.name(), "jobs");
+    assert_eq!(reader.join().unwrap(), "jobs");
+});
+
+let message = thread::spawn(move || inbox.recv()).join().unwrap();
+assert_eq!(message, 42);
+println!("Shared Inbox across threads, then moved it to a worker and received 42");</code></pre>
+<p>Here, no runtime cost is required to ensure that the messages are received from
+only one thread, because the compiler proves this at compile time.</p>
+<h3 id="stabilized-apis">
+Stabilized APIs</h3>
+<ul>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/string/struct.String.html#method.into_chars"><code>String::into_chars</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/string/struct.IntoChars.html"><code>string::IntoChars</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/vec/struct.Vec.html#method.try_remove"><code>Vec::try_remove</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/vec/struct.IntoIter.html"><code>vec::IntoIter</code></a> is now explicitly nameable as a type with custom allocators</li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/vec/struct.IntoIter.html#method.allocator"><code>vec::IntoIter::allocator</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.slice.html#method.split_once"><code>&lt;[T]&gt;::split_once</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.slice.html#method.rsplit_once"><code>&lt;[T]&gt;::rsplit_once</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.pointer.html#method.try_cast_aligned"><code>&lt;*const T&gt;::try_cast_aligned</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.pointer.html#method.try_cast_aligned-1"><code>&lt;*mut T&gt;::try_cast_aligned</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/ptr/struct.NonNull.html#method.try_cast_aligned"><code>NonNull::try_cast_aligned</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.pointer.html#method.cast_slice"><code>&lt;*const T&gt;::cast_slice</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.pointer.html#method.cast_slice-1"><code>&lt;*mut T&gt;::cast_slice</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/ptr/struct.NonNull.html#method.cast_slice"><code>NonNull::cast_slice</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.usize.html#method.funnel_shl"><code>&lt;uN&gt;::funnel_shl</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.usize.html#method.funnel_shr"><code>&lt;uN&gt;::funnel_shr</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.usize.html#method.unchecked_funnel_shl"><code>&lt;uN&gt;::unchecked_funnel_shl</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/primitive.usize.html#method.unchecked_funnel_shr"><code>&lt;uN&gt;::unchecked_funnel_shr</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/convert/trait.From.html#impl-From%3C%26NonZero%3CT%3E%3E-for-%26T"><code>From&lt;&amp;NonZero&lt;T&gt;&gt; for &amp;T</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/convert/trait.From.html#impl-From%3C%5BNonZero%3CT%3E;+N%5D%3E-for-%5BT;+N%5D"><code>From&lt;[NonZero&lt;T&gt;; N]&gt; for [T; N]</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/convert/trait.TryFrom.html#impl-TryFrom%3C%26i32%3E-for-%26NonZero%3Ci32%3E"><code>TryFrom&lt;&amp;T&gt; for &amp;NonZero&lt;T&gt;</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/convert/trait.TryFrom.html#impl-TryFrom%3C%26%5BT%5D%3E-for-%26%5BNonZero%3CT%3E%5D"><code>TryFrom&lt;&amp;[T]&gt; for &amp;[NonZero&lt;T&gt;]</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/convert/trait.TryFrom.html#impl-TryFrom%3C%5BT;+N%5D%3E-for-%5BNonZero%3CT%3E;+N%5D"><code>TryFrom&lt;[T; N]&gt; for [NonZero&lt;T&gt;; N]</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.NumBuffer.html#impl-Default-for-NumBuffer%3CT%3E"><code>impl Default for NumBuffer</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/ffi/c_str/struct.Display.html"><code>ffi::c_str::Display</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/ffi/struct.CStr.html#method.display"><code>ffi::CStr::display</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.DebugList.html#method.entry_with"><code>fmt::DebugList::entry_with</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.DebugMap.html#method.key_with"><code>fmt::DebugMap::key_with</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.DebugMap.html#method.value_with"><code>fmt::DebugMap::value_with</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.DebugSet.html#method.entry_with"><code>fmt::DebugSet::entry_with</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.DebugStruct.html#method.field_with"><code>fmt::DebugStruct::field_with</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/fmt/struct.DebugTuple.html#method.field_with"><code>fmt::DebugTuple::field_with</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/sync/struct.SyncView.html"><code>sync::SyncView</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/os/windows/process/trait.CommandExt.html#tymethod.inherit_handles"><code>os::windows::process::CommandExt::inherit_handles</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/os/windows/process/trait.ExitCodeExt.html"><code>os::windows::process::ExitCodeExt</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/core/arch/loongarch64/index.html?search=loongarch64%3A%3Alsx_"><code>arch::loongarch64::lsx_*</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/core/arch/loongarch64/index.html?search=loongarch64%3A%3Alasx_"><code>arch::loongarch64::lasx_*</code></a></li>
+</ul>
+<p>These previously stable APIs are now stable in const contexts:</p>
+<ul>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.BinaryHeap.html#method.len"><code>BinaryHeap::len</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.BinaryHeap.html#method.is_empty"><code>BinaryHeap::is_empty</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.BTreeMap.html#method.len"><code>BTreeMap::len</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.BTreeMap.html#method.is_empty"><code>BTreeMap::is_empty</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.BTreeSet.html#method.len"><code>BTreeSet::len</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.BTreeSet.html#method.is_empty"><code>BTreeSet::is_empty</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.LinkedList.html#method.len"><code>LinkedList::len</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.LinkedList.html#method.is_empty"><code>LinkedList::is_empty</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.VecDeque.html#method.len"><code>VecDeque::len</code></a></li>
+<li><a rel="external" href="https://doc.rust-lang.org/stable/std/collections/struct.VecDeque.html#method.is_empty"><code>VecDeque::is_empty</code></a></li>
+</ul>
+<h3 id="other-changes">
+Other changes</h3>
+<p>Check out everything that changed in <a rel="external" href="https://github.com/rust-lang/rust/releases/tag/1.101.0">Rust</a>, <a rel="external" href="https://doc.rust-lang.org/nightly/cargo/CHANGELOG.html#cargo-1101-2026-12-24">Cargo</a>, and <a rel="external" href="https://github.com/rust-lang/rust-clippy/blob/master/CHANGELOG.md#rust-1101">Clippy</a>.</p>
+<h2 id="contributors-to-1-101-0">
+Contributors to 1.101.0</h2>
+<p>Many people came together to create Rust 1.101.0. We couldn't have done it without all of you. <a rel="external" href="https://thanks.rust-lang.org/rust/1.101.0/">Thanks!</a></p>
+
+    </div></div>

@@ -1,0 +1,357 @@
+<div id="readability-page-1" class="page"><article>
+  <p>
+    <time datetime="2026-12-07 00:00:00 +0000">2026-12-07</time>
+  </p>
+
+  
+
+  <h2 id="tldr">TL;DR</h2>
+
+<ul>
+  <li>The dot product is a memory-bound operation.</li>
+  <li>The roofline model shows the headroom left to optimize the naive dot product.</li>
+  <li>Floating-point addition is not associative (IEEE 754), so <code>((a + b) + c) + d != (a + b) + (c + d)</code>:</li>
+  <li>In the naive dot product, we have <code>((a + b) + c) + d</code>, which is one long dependency chain:
+    <ul>
+      <li>LLVM cannot autovectorize the intermediate sums of the naive dot product.</li>
+      <li>The naive dot product cannot be split into independent chains, so the CPU cannot pipeline its intermediate sums.</li>
+    </ul>
+  </li>
+  <li>In the ugly dot product, we have <code>(a + b) + (c + d)</code>, which is multiple independent chains:
+    <ul>
+      <li>LLVM can autovectorize the dot product.</li>
+      <li>Each accumulator is an independent chain, which the CPU can pipeline.</li>
+    </ul>
+  </li>
+  <li>The benefits of splitting the dot product into more accumulators stop when:
+    <ul>
+      <li>memory bandwidth hits its ceiling</li>
+      <li>registers spill to the stack</li>
+      <li>the final horizontal sum over the accumulators dominates the cost.</li>
+    </ul>
+  </li>
+</ul>
+
+<hr>
+
+<p>Matrix multiplication is behind most of machine learning, and the dot product is a reasonable place to start when dealing with it. Take two vectors \(a, b \in \mathbb{R}^{N}\): their dot product multiplies the entries pairwise and adds up the results.</p>
+
+\[\langle a, b \rangle = \sum_{i=0}^{N-1} a_i b_i\]
+
+<p>The simplest dot product in Rust looks like this:</p>
+
+
+
+<div><pre><code data-language="rust">fn dot(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+</code></pre></div>
+
+<p>I benchmarked it on two <code>f32</code> slices of 5,120 elements on an Apple M4 Pro. It runs at about <strong>4.2 GFLOP/s</strong>. I will explain GFLOP/s in a moment (for now, read it as a measure of speed).</p>
+
+<p>Here is a much uglier version of the same math:</p>
+
+
+
+<div><pre><code data-language="rust">fn dot&lt;const TOT_LANES: usize&gt;(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    let (a_chunks, a_tail) = a.as_chunks::&lt;TOT_LANES&gt;();
+    let (b_chunks, b_tail) = b.as_chunks::&lt;TOT_LANES&gt;();
+
+    let mut acc = [0.0f32; TOT_LANES];
+    for (a_chunk, b_chunk) in a_chunks.iter().zip(b_chunks) {
+        for lane in 0..TOT_LANES {
+            acc[lane] += a_chunk[lane] * b_chunk[lane];
+        }
+    }
+
+    let mut sum = 0.0f32;
+    for (x, y) in a_tail.iter().zip(b_tail) {
+        sum += x * y;
+    }
+    for lane in acc {
+        sum += lane;
+    }
+    sum
+}
+</code></pre></div>
+
+<p>With <code>TOT_LANES = 16</code>, throughput goes from <strong>4.2 GFLOP/s</strong> to <strong>49.7 GFLOP/s</strong>: 11.7 times faster for the same computation. WTF???</p>
+
+<h2 id="roofline-model-and-arithmetic-intensity">Roofline model and arithmetic intensity</h2>
+
+<p>Reading memory is expensive, so a good algorithm tries to get as much work as it can out of every byte it loads. Two things decide how much work that is: the size of the numeric type (since higher precision takes more bytes) and what the operation does with the numbers.</p>
+
+<p>Some operations do a lot of math per byte. Others move a lot of bytes for very little math. We count the math in <strong>FLOPs</strong>: a FLOP is a <strong>fl</strong>oating-point <strong>op</strong>eration, such as one addition or one multiplication between two floats. The ratio between FLOPs and bytes moved is called <strong>arithmetic intensity</strong>, and it is measured in FLOP/byte. It splits workloads into two groups:</p>
+
+<ul>
+  <li><strong>Memory-bound</strong>: FLOP/byte is low, so the CPU spends most of its time waiting for data.</li>
+  <li><strong>Compute-bound</strong>: FLOP/byte is high, so the CPU spends most of its time doing arithmetic.</li>
+</ul>
+
+<p>Knowing which group you are in tells you where to spend effort: for a memory-bound operation, memory layout and access patterns matter much more than saving a few instructions, while for a compute-bound operation it pays to do fewer operations or run them faster, even if that costs extra memory to cache intermediate results.</p>
+
+<h3 id="arithmetic-intensity-of-the-naive-dot-product">Arithmetic intensity of the naive dot product</h3>
+
+<p>Take the <a href="#naive-kernel">naive dot product</a> of two <code>f32</code> vectors of length \(N\), and count the bytes it touches:</p>
+
+<ul>
+  <li>An <code>f32</code> is 4 bytes.</li>
+  <li>Each vector has \(N\) values, so each vector takes \(4N\) bytes.</li>
+  <li>The operation reads two vectors, so the input is \(4N + 4N = 8N\) bytes.</li>
+  <li>The sum of the products is accumulated in a single <code>f32</code> variable, which is another 4 bytes.</li>
+</ul>
+
+<p>So the total for the naive dot product of <code>f32</code> vectors is \(8N + 4 = 4(2N + 1)\) bytes. If the type were <code>f64</code> instead, every value would be 8 bytes and the total would be \(8(2N + 1)\) bytes.</p>
+
+<p>The math is \(N\) multiplications and \(N - 1\) additions, so \(2N - 1\) FLOPs. The arithmetic intensity is:</p>
+
+\[\frac{2N - 1}{4(2N + 1)} \xrightarrow{N \to \infty} \frac{1}{4} = 0.25\text{ FLOP/byte}\]
+
+<p>However large \(N\) gets, the ratio never goes above <code>0.25 FLOP/byte</code>. That is low, so the naive dot product is memory-bound. More precision makes it worse: with 8-byte <code>f64</code> the ratio halves to <code>0.125 FLOP/byte</code>.</p>
+
+<h3 id="the-naive-dot-product-on-the-roofline">The naive dot product on the roofline</h3>
+
+<p>Multiply arithmetic intensity by memory bandwidth and you get the highest floating-point rate the memory can feed. FLOP/byte times GB/s gives <strong>GFLOP/s</strong>: billions of floating-point operations per second. Add the CPU’s peak compute speed and you have the <strong>roofline model</strong>:</p>
+
+
+
+\[\text{Throughput (GFLOP/s)} \le \min\!\big(\text{Peak Compute},\; \text{Bandwidth (GB/s)} \times \text{Arithmetic Intensity (FLOP/byte)}\big)\]
+
+<p>The formula also works backwards: it tells us how much of the hardware we are using. At 4.2 GFLOP/s and 0.25 FLOP/byte, the <a href="#naive-kernel">naive dot product</a> streams data at only <strong>~16.8 GB/s</strong>. The two slices take 40 KB and fit in the M4 Pro’s 128 KB L1 cache, which can deliver about <strong>200 GB/s</strong>: at 0.25 FLOP/byte, that puts the roof near 50 GFLOP/s. The naive version is far below it, so something else is slowing it down.</p>
+
+<p>The roofline is easier to read as a chart: the vertical gap between a kernel and the roof is the speed it has left to gain. For the naive kernel that gap is about 12x.</p>
+
+
+
+
+<figure>
+  
+</figure>
+
+
+
+<h2 id="simd-llvm-and-autovectorization">SIMD, LLVM, and autovectorization</h2>
+
+<p>A CPU does not do arithmetic directly on main memory: it first loads numbers into <strong>registers</strong>, which are small, fast storage slots inside the core. In plain scalar code, one instruction handles one number: it loads a single <code>f32</code> into a register like <code>s0</code>, does one multiply or add, and writes one result back.</p>
+
+<p>Most modern processors, Apple Silicon included, also ship with special registers called <strong>vector registers</strong>, which pack multiple values into the same register. Apple Silicon has 32 of them, <code>v0</code> through <code>v31</code>, each 128 bits long. The number of values a register can pack is called its number of <strong>lanes</strong>, and it depends on the size of the type:</p>
+
+<ul>
+  <li>16 lanes of <code>u8</code></li>
+  <li>8 lanes of <code>u16</code></li>
+  <li>4 lanes of <code>u32</code> or <code>f32</code></li>
+  <li>2 lanes of <code>u64</code> or <code>f64</code></li>
+</ul>
+
+<p>Vector registers are used by special instructions called <strong>SIMD</strong>, which stands for “Single Instruction, Multiple Data”: a SIMD instruction takes vector registers as operands and processes all the packed values at once, so one instruction performs several operations. The SIMD instruction set on Apple Silicon is called <strong>NEON</strong>, and it was designed by ARM. For example, <code>fadd.4s v1, v6, v1</code> performs four additions at once: it adds the four <code>f32</code> values packed in <code>v6</code> to the four packed in <code>v1</code>, and writes the four results to <code>v1</code>. The <code>.4s</code> suffix says how the register is split: four single-precision lanes.</p>
+
+<p>SIMD works best on <strong>vertical</strong> operations, where each lane only talks to the same lane in another register. Adding the lanes of one register together is a <strong>horizontal</strong> operation, and it is a separate, slower step. A good SIMD loop stays vertical as long as it can and collapses the lanes once, at the end.</p>
+
+
+
+
+<figure>
+  
+
+  
+</figure>
+
+
+
+<p>Usually you do not write SIMD instructions by hand. <code>rustc</code> translates your code into an intermediate form and hands it to <strong>LLVM</strong>. LLVM is the compiler backend that optimizes the code and emits assembly. One of its jobs is <strong>autovectorization</strong>: it takes ordinary scalar loops and tries to rewrite them with SIMD instructions. There is a catch: LLVM may only do this if it can prove the vectorized loop gives exactly the same result as the scalar one.</p>
+
+<p>You cannot tell from the Rust code whether LLVM vectorized a loop. To read the assembly instead of guessing, I used <a href="https://github.com/fedemagnani/codegen"><code>cargo-codegen</code></a>, a small Cargo tool I built. It compiles probe functions the way a downstream crate would, then prints their instruction counts and <code>aarch64</code> assembly.</p>
+
+<h2 id="why-llvm-cannot-vectorize-the-naive-kernel">Why LLVM cannot vectorize the naive kernel</h2>
+
+<p>Here is the hot loop that <code>cargo-codegen</code> prints for the <a href="#naive-kernel">naive <code>f32</code> dot product</a>:</p>
+
+
+
+<div><pre><code data-language="nasm">L5:
+    ldp     q1, q2, [x11, #-32]
+    ldp     q3, q4, [x11], #64
+    ldp     q5, q6, [x12, #-32]
+    ldp     q7, q16, [x12], #64
+    fmul.4s v1, v1, v5
+    mov     s5, v1[3]
+    mov     s17, v1[2]
+    mov     s18, v1[1]
+    ; ... same fmul.4s and unpack for v2, v3, v4 ...
+    fadd    s0, s0, s1
+    fadd    s0, s0, s18
+    fadd    s0, s0, s17
+    fadd    s0, s0, s5
+    ; ... 12 more serial fadd instructions into s0 ...
+    subs    x13, x13, #16
+    b.ne    L5
+</code></pre></div>
+
+<p>LLVM did vectorize the loads and the products: it could use <code>fmul.4s</code> because each <code>a[i] * b[i]</code> is independent of the others. But then it unpacks every lane back into scalar registers and runs 16 <code>fadd</code> instructions into <code>s0</code>, one after another.</p>
+
+<p>So the products are vectorized and the sums are not. The reason is the IEEE 754 floating-point standard. Floats round after every operation, so floating-point addition is not associative:</p>
+
+\[((a + b) + c) + d \neq (a + b) + (c + d)\]
+
+<p>You can check this in Rust: <code>((1e20_f32 + 1.0) + -1e20_f32) + 1.0</code> gives <code>1.0</code>, while <code>(1e20_f32 + 1.0) + (-1e20_f32 + 1.0)</code> gives <code>0.0</code>, because each <code>1.0</code> is rounded away when it is added to something as big as <code>1e20</code>.</p>
+
+<p>The two sides of the inequality are two different ways of doing the work. The left side, <code>((a + b) + c) + d</code>, is one strict left-to-right chain, the order <code>Iterator::sum</code> asks for on <code>f32</code>: you have to finish <code>a + b</code> before adding <code>c</code>, and finish that before adding <code>d</code>. The right side, <code>(a + b) + (c + d)</code>, splits the work into two independent sums that only meet at the end. Parallel sums need exactly this regrouping. But regrouping can produce a different float, so LLVM is not allowed to do it.</p>
+
+<p>Now compare with the <a href="#lanes-kernel"><code>TOT_LANES</code> kernel</a>: there is no single running total anymore. The partial sums sit in separate lanes of <code>acc = [0.0f32; TOT_LANES]</code>, and the loop walks fixed-size chunks from <code>as_chunks::&lt;TOT_LANES&gt;()</code>. Each lane is already its own sum, so LLVM has nothing to regroup. It can put the lanes in NEON registers, four <code>f32</code> partial sums per register.</p>
+
+<p>So <code>TOT_LANES</code> sets the number of parallel accumulators, and implicitly the number of vector registers that hold them, the <strong>accumulator registers</strong>: <code>TOT_LANES = lanes per register * accumulator registers</code>, which means <code>accumulator registers = TOT_LANES / lanes per register</code>. With <code>f32</code> there are 4 lanes per register, and Apple Silicon has 32 registers, so the implicit upper bound for <code>TOT_LANES</code> is <code>4 * 32 = 128</code>. In practice the limit is lower, because the loop also needs registers for the values it loads and multiplies.</p>
+
+<p>With <code>TOT_LANES = 16</code> that makes <code>16 / 4 = 4</code> accumulator registers. In the hot loop, both the multiplies and the additions now stay vertical across them, <code>v0</code> through <code>v3</code>:</p>
+
+
+
+<div><pre><code data-language="nasm">L1:
+    ldp     q5, q4, [x10]
+    ldp     q6, q7, [x10, #32]
+    ldp     q17, q16, [x11]
+    ldp     q18, q19, [x11, #32]
+    fmul.4s v7, v7, v19
+    fmul.4s v5, v5, v17
+    fmul.4s v4, v4, v16
+    fmul.4s v6, v6, v18
+    fadd.4s v1, v6, v1
+    fadd.4s v3, v4, v3
+    fadd.4s v2, v5, v2
+    fadd.4s v0, v7, v0
+    add     x11, x11, #64
+    add     x10, x10, #64
+    subs    x9, x9, #1
+    b.ne    L1
+</code></pre></div>
+
+<p>Scalar left-to-right additions only remain outside the hot loop: one pass handles the small tail that did not fill a chunk, another folds the lanes of <code>v0</code> through <code>v3</code> into a single <code>f32</code> at the very end.</p>
+
+<p>This explains why the ugly kernel vectorizes, but not all of the speedup: a NEON register holds four <code>f32</code> values, so SIMD alone should give at most 4x, and the <code>TOT_LANES = 16</code> kernel is 11.7x faster. The rest comes from pipelining.</p>
+
+<h2 id="dependency-chains-and-cpu-pipelining">Dependency chains and CPU pipelining</h2>
+
+<p>A modern CPU core does not wait for one instruction to finish before starting the next: it splits each instruction into stages, like an assembly line, so it can start a new one every cycle while earlier ones are still in progress. This is <strong>CPU pipelining</strong>. A core also has several execution units, so it can start several independent instructions in the same cycle.</p>
+
+<p>This stops working when an instruction needs the result of the one before it. Such a sequence is called a <strong>dependency chain</strong>, and <code>((a + b) + c) + d</code> is exactly that. Look back at the <a href="#naive-asm">naive assembly</a>: all 16 scalar <code>fadd</code> instructions write into the same register, <code>s0</code>. Each addition waits for the previous one, and the other execution units sit idle. An M4 Pro runs at about 4.5 GHz and an <code>fadd</code> takes 2 cycles. So the chain finishes one element, which is two FLOPs, every two cycles. That caps throughput near 4.5 GFLOP/s, about where the naive kernel landed.</p>
+
+<p>Now look back at the <a href="#lanes-asm"><code>TOT_LANES = 16</code> assembly</a>. Here we get two layers of parallelism:</p>
+
+<ul>
+  <li>Each <code>fadd.4s</code> updates four partial sums in one instruction.</li>
+  <li>The four <code>fadd.4s</code> write to separate registers, <code>v0</code> through <code>v3</code>, so they do not depend on each other.</li>
+</ul>
+
+<p>The CPU can start several of them in the same cycle and keep its execution units busy.</p>
+
+<p>In general, the number of <strong>accumulator registers</strong> is also the number of <strong>independent dependency chains</strong> that the CPU can pipeline: each register carries its own partial sums and never waits for the others, so more accumulator registers means more batches in flight at once. The speedup does not grow forever, though: at some point memory bandwidth becomes the bottleneck, and extra SIMD instructions then just wait for data, as the <a href="#roofline-formula">roofline formula</a> predicts. With even more of them, the accumulators no longer fit in the registers and spill to the stack. And on short vectors, the final horizontal sum over all the lanes costs more than the loop saves.</p>
+
+
+
+
+<figure>
+  
+
+  
+</figure>
+
+
+
+<p>Here is how the kernel scales with <code>TOT_LANES</code> on an Apple M4 Pro, in GFLOP/s. With <code>TOT_LANES = 1</code> there is a single accumulator and the kernel compiles to the same hot loop as the naive one, so that row is the baseline:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Kernel</th>
+      <th>Accumulator registers (<code>TOT_LANES / 4</code>)</th>
+      <th><code>N = 64</code></th>
+      <th><code>N = 1280</code></th>
+      <th><code>N = 5120</code></th>
+      <th>Speedup at <code>5120</code></th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code>TOT_LANES = 1</code> (naive)</td>
+      <td>scalar (<code>s0</code>)</td>
+      <td>5.7</td>
+      <td>3.7</td>
+      <td>4.2</td>
+      <td>1.0x</td>
+    </tr>
+    <tr>
+      <td><code>TOT_LANES = 4</code></td>
+      <td>1</td>
+      <td>10.9</td>
+      <td>10.5</td>
+      <td>10.3</td>
+      <td>2.4x</td>
+    </tr>
+    <tr>
+      <td><code>TOT_LANES = 8</code></td>
+      <td>2</td>
+      <td>38.4</td>
+      <td>31.4</td>
+      <td>27.6</td>
+      <td>6.5x</td>
+    </tr>
+    <tr>
+      <td><code>TOT_LANES = 16</code></td>
+      <td>4</td>
+      <td>32.1</td>
+      <td>46.3</td>
+      <td>49.7</td>
+      <td>11.7x</td>
+    </tr>
+    <tr>
+      <td><code>TOT_LANES = 32</code></td>
+      <td>8</td>
+      <td>21.5</td>
+      <td>40.2</td>
+      <td>48.0</td>
+      <td>11.3x</td>
+    </tr>
+    <tr>
+      <td><code>TOT_LANES = 64</code></td>
+      <td>16</td>
+      <td>10.9</td>
+      <td>24.7</td>
+      <td>27.7</td>
+      <td>6.5x</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="back-to-the-roofline">Back to the roofline</h2>
+
+<h3 id="arithmetic-intensity-of-the-ugly-dot-product">Arithmetic intensity of the ugly dot product</h3>
+
+<p>Now that we know what the <a href="#lanes-kernel">ugly kernel</a> does, we can compute its arithmetic intensity as we did for the naive one. Write \(L\) for <code>TOT_LANES</code>, and count the bytes again:</p>
+
+<ul>
+  <li>The input is the same two vectors, so it is still \(4N + 4N = 8N\) bytes.</li>
+  <li>The sum of the products is no longer accumulated in a single <code>f32</code> variable, but in \(L\) of them, which is \(4L\) bytes.</li>
+</ul>
+
+<p>So the total for the ugly dot product is \(8N + 4L = 4(2N + L)\) bytes.</p>
+
+<p>The math does not change. There are still \(N\) multiplications, and adding up \(N\) products takes \(N - 1\) additions however we group them: \(N - L\) inside the accumulators, and \(L - 1\) to fold the accumulators into one number at the end. That is \(2N - 1\) FLOPs again, and the arithmetic intensity is:</p>
+
+\[\frac{2N - 1}{4(2N + L)} \xrightarrow{N \to \infty} \frac{1}{4} = 0.25\text{ FLOP/byte}\]
+
+<p>\(L\) is a constant that does not grow with \(N\), so the two kernels have the same asymptotic behavior: both tend to <code>0.25 FLOP/byte</code>. With \(N = 5120\) the difference is already invisible: <code>0.2500 FLOP/byte</code> for the naive kernel against <code>0.2496 FLOP/byte</code> for the ugly one with \(L = 16\).</p>
+
+<h3 id="the-ugly-dot-product-on-the-roofline">The ugly dot product on the roofline</h3>
+
+<p>So the ugly kernel does not get more math out of every byte: on the chart it sits at the same arithmetic intensity as the naive one. It just does more operations per second, thanks to SIMD and pipelining. At 49.7 GFLOP/s and 0.25 FLOP/byte it streams data at <strong>~199 GB/s</strong>, which moves its dot straight up until it touches the roof: the best we can do at this intensity.</p>
+
+
+
+
+<figure>
+  
+</figure>
+
+
+
+
+</article></div>
