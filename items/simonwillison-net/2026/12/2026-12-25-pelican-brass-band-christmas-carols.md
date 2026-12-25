@@ -1,0 +1,43 @@
+---
+title: Pelican brass band Christmas carols
+link: https://simonwillison.net/2026/Dec/25/pelican-brass-band/
+source: simonwillison-net
+published: 2026-12-25T15:45:33Z
+updated: 2026-12-25T15:45:33Z
+first_seen: 2026-12-25T17:21:49.535424207Z
+labels:
+- claude
+summary: 'For Christmas Day, I had Claude (Opus 5.6) create this animated scene of a pelican brass band performing classic Christmas carols to an audience of lollipopping harbor seals. Don''t miss the diva pelican hidden in the gift box at the back of the scene! Tags: claude'
+content: extracted
+html: 2026-12-25-pelican-brass-band-christmas-carols.html
+remote_preview:
+  url: https://static.simonwillison.net/static/2026/pelican-carols.webp
+  alt: 'Screenshot of an interactive Pelican carol concert. On a snowy pier at dusk, nine 3D-rendered brown pelicans in festive hats and scarves form a brass band: eight play trumpets, French horns, trombones, a sousaphone and a drum, while the ninth, in a top hat, conducts from on top of a wrapped present.'
+---
+
+For Christmas Day, I had Claude (Opus 5.6) create this [animated scene](https://static.simonwillison.net/static/2026/pelican-carols/index.html) of a pelican brass band performing classic Christmas carols to an audience of lollipopping harbor seals.
+
+[![Screenshot of an interactive Pelican carol concert. On a snowy pier at dusk, nine 3D-rendered brown pelicans in festive hats and scarves form a brass band: eight play trumpets, French horns, trombones, a sousaphone and a drum, while the ninth, in a top hat, conducts from on top of a wrapped present. Around them are a Christmas tree, string lights, a snowman, a bucket of fish and a parked bicycle, with a Merry Christmas sign along the pier's edge. About a dozen seals watch from the water, and a tag in the corner says \"Do not open!\" A red sidebar lists nine carols, from Hark! the herald angels sing to Ding dong! merrily on high, above a play button.](https://static.simonwillison.net/static/2026/pelican-carols.webp)](https://static.simonwillison.net/static/2026/pelican-carols/index.html)
+
+Don't miss the diva pelican hidden in the gift box at the back of the scene!
+
+Posted [25th December 2026](https://simonwillison.net/2026/Dec/25/) at 3:45 pm
+
+## Recent articles
+
+- [Claude 5.6 Sonnet and Opus, provided Anthropic will let them work for you](https://simonwillison.net/2026/Dec/21/claude-5-6/) - 21st December 2026
+- [GPT-6.3 Astra is a beast at video creation and 3D modeling](https://simonwillison.net/2026/Dec/13/astra-is-a-beast/) - 13th December 2026
+- [dbshare.town publishes SQLite databases via AT Protocol and Bluesky](https://simonwillison.net/2026/Dec/9/dbshare-town/) - 9th December 2026
+- [A web app for running live transcription through Cohere Transcribe 2](https://simonwillison.net/2026/Dec/7/transcribe-2/) - 7th December 2026
+
+This is a **note** by Simon Willison, posted on [25th December 2026](https://simonwillison.net/2026/Dec/25/).
+
+[claude 339](https://simonwillison.net/tags/claude/)
+
+### Monthly briefing
+
+Sponsor me for **$10/month** and get a curated email digest of the month's most important LLM developments.
+
+Pay me to send you less!
+
+[Sponsor & subscribe](https://github.com/sponsors/simonw/)

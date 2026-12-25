@@ -1,0 +1,153 @@
+<p>Ho ho ho! llmd can talk. Streaming text-to-speech with Gradium Phonon, GLM-5.4, and faster multi-GPU inference.</p><div id="readability-page-1" class="page"><div>
+        <p>Ho ho ho! This Christmas, llmd can say it out loud.</p>
+<p>We are pleased to announce the release of <code>zml/llmd 2026.12.4</code>. This week brings support for GLM-5.4 and our
+first text-to-speech model, Gradium’s Phonon-31M. We also added more speculative decoding options and cut the
+wait for Qwen3.5-9B’s first token almost in half on eight AMD MI300X GPUs.</p>
+<h2 id="glm-54">GLM-5.4</h2>
+<p>Like <a href="https://zml.ai/posts/llmd-2026.11.4/#inkling-2-mini">Inkling 2 Mini</a>, <a href="https://huggingface.co/zai-org/GLM-5.4">Z.ai’s GLM-5.4</a>
+is a looped model. GLM-5.4 runs its middle 28 layers twice. Each token passes through 106 layers, but the model
+only needs to store 78 sets of weights.</p>
+<p>On the second pass, the model looks at the most recent 128 tokens and reuses the positions it picked out of
+the longer context on the first pass. That saves it a second search through the entire prompt.</p>
+<p>You can tune GLM-5.4 for longer conversations or enable its built-in drafter.</p>
+<ul>
+<li><code>--speculative-drafter-model=native</code> enables the model’s built-in multi-token prediction (MTP) module.
+It drafts three tokens per step by default.</li>
+<li><code>--kv-cache-dtype=fp8</code> stores the attention cache in FP8, leaving more room for long conversations.
+The default is BF16.</li>
+</ul>
+<h2 id="faster-experts-on-blackwell">Faster experts on Blackwell</h2>
+<p><a href="https://zml.ai/posts/llmd-2026.12.3/">Last week</a> we brought our native CuTe mixture-of-experts kernels to Blackwell for FP4.
+This week we’re doing the same for MXFP8 on SM100 and SM103.</p>
+<p>In our GLM-5.4 profile, the experts alone took up <strong>60% of the decode step</strong> with Triton. Switching to CuTe
+brought the time spent in those layers down from <strong>350.6 ms to 58 ms</strong>. That’s a <strong>6× speedup</strong> for the
+expert layers during decode and <strong>5×</strong> during prefill.</p>
+<figure>
+  <figcaption>GLM-5.4, MXFP8 MoE execution time on Blackwell, less is better <span>(ms)</span></figcaption>
+  
+</figure>
+<p>One of the biggest gains came from preparing the inputs to the experts. During a 4,096-token prefill, quantizing
+those inputs alone used to take <strong>151.2 ms</strong>. The new kernel does it in <strong>5.57 ms</strong>.</p>
+<p>With tensor parallelism, the GPUs now split the work of scoring which tokens to attend to. That reduces the
+temporary memory each GPU needs and lets llmd process up to 4,096 prompt tokens in a single GLM-5.4 prefill chunk.</p>
+<h2 id="llmd-can-talk">llmd can talk</h2>
+<p><a href="https://huggingface.co/gradium/phonon-31m-en">Gradium’s Phonon-31M</a> is small enough to serve multiple speech
+streams on a single accelerator. The English checkpoint comes with a voice, so all you need to get started is
+the usual <code>--model</code> flag. Voices can also be loaded directly from Hugging Face or from a local directory.
+Each request can specify a voice by name or ID.</p>
+<div><pre><code data-language="bash">llmd --model=hf://gradium/phonon-31m-en --voices=hf://gradium/phonon-voices
+</code></pre></div><p>Open <code>http://localhost:8000/ui/speech</code>, type a few sentences, and hit <strong>Generate speech</strong>. You’ll hear the first
+sentence while llmd is still working on the rest. For now, llmd generates WAV files for download. More audio
+formats are coming very soon.</p>
+<p>Or open a second terminal and use the new <code>POST /v1/audio/speech</code> endpoint to record a Christmas greeting.</p>
+<div><pre><code data-language="bash">curl -fsS http://localhost:8000/v1/audio/speech \
+    -H 'Content-Type: application/json' \
+    -d '{
+        "model": "phonon-31m-en",
+        "voice": "default",
+        "input": "Ho ho ho! Merry Christmas from everyone at ZML!",
+        "response_format": "wav"
+    }' -o christmas.wav
+</code></pre></div><p>Pass <code>--voices=/path/to/voices</code> at startup to load more voices. You can list them with <code>GET /v1/audio/voices</code>
+and pick one by name or ID for each request. Set <code>response_format</code> to <code>wav</code> for a WAV file or <code>pcm</code> for a raw
+24 kHz audio stream. Each request can contain up to 4,096 characters.</p>
+<h2 id="keeping-up-with-playback">Keeping up with playback</h2>
+<p>A chat client can wait a little longer for the next token. If you’re halfway through listening to a sentence,
+you’ll hear the gap. Phonon generates 80 ms of audio at a time, so once playback starts, the next frame has
+to arrive before the player runs out of audio.</p>
+<p>llmd processes each voice sample once at startup and reuses the cached result across requests. The scheduler
+gives ongoing streams priority as new requests come in. Our speech benchmark measures time to first audio and
+counts how often the server misses that 80 ms deadline.</p>
+<h2 id="phonon-on-a-single-rtx-5090">Phonon on a single RTX 5090</h2>
+<p>We ran <strong>1,000 requests</strong> across four voices, from short greetings to passages that Phonon had to read in
+several chunks. The RTX 5090 generated nearly two hours of audio in <strong>20.15 seconds</strong>. Across all those
+streams, llmd delivered <strong>351.73 seconds of audio per second</strong> and missed <strong>zero frame deadlines</strong>.</p>
+<p>What stood out was how close p50 and p99 were. The first audio arrived within <strong>40.61 ms</strong> for half the
+requests and within <strong>48.79 ms</strong> for 99% of them. That’s just <strong>8.18 ms</strong> apart.</p>
+<p>Once streaming started, the spread was even smaller. We measured the longest gap between consecutive audio frames
+for each request. The median was <strong>41.87 ms</strong> and p99 was <strong>43.43 ms</strong>, just <strong>1.56 ms</strong> apart. Even the
+longest gap we saw across all 1,000 requests was <strong>44.70 ms</strong>, well within the 80 ms deadline.</p>
+<figure>
+  <figcaption>Phonon-31M latency, 1×RTX 5090, 1,000 requests, less is better <span>(ms)</span></figcaption>
+  
+</figure>
+<p>In a separate test, we check that llmd actually says what we asked it to say. We send 100 requests,
+transcribe the recordings with Whisper, and compare each transcript with the text we sent in.</p>
+<h2 id="faster-multi-gpu-inference-on-amd">Faster multi-GPU inference on AMD</h2>
+<p>We used to have GPUs exchange data at every step when a model’s key and value heads didn’t divide evenly
+across the GPUs. Now llmd packs the query, key, and value weights together at load time and gives each GPU
+a copy of the heads it needs.</p>
+<p>On <strong>8×MI300X</strong>, Qwen3.5-9B went from <strong>158.2 to 213.1 tok/s</strong>, a <strong>35% gain</strong>. Average time to first token dropped from
+<strong>136 ms to 68.6 ms</strong>. Gemma 4 also got faster, while Llama 3.1’s decode throughput was essentially flat.</p>
+<figure>
+  <figcaption>Decode throughput, 8×MI300X, bs=1, more is better <span>(tok/s)</span></figcaption>
+  
+</figure>
+<p>We ran six identical requests per model at batch size 1, generating 256 tokens each. The chart compares release
+builds before and after the change. On a cold start, time to first token dropped from 20.13 to 17.69 seconds
+for Qwen3.5 and from 14.61 to 13.94 seconds for Gemma 4. For Llama 3.1 it rose from 10.56 to 14.26 seconds.</p>
+<h2 id="more-speculative-decoding-options">More speculative decoding options</h2>
+<p>The shared speculative decoder now supports probabilistic verification. You can keep your usual temperature,
+top-k, top-p, and min-p settings. The drafter and the target model use those same settings and share a random
+seed for each position. That lets them agree on a token even when it isn’t the most likely one. llmd accepts
+the matching tokens up to the first disagreement.</p>
+<p><strong>Llama</strong> now supports <code>--async-scheduling</code> with speculative decoding. The interesting bit is that the CPU has
+to prepare the next step before it knows how many tokens the GPU will accept. So it assumes they’ll all be
+accepted. Once the GPU has the actual count, it adjusts where the next step starts.</p>
+<p><strong>Amazon Ergo</strong> now works with <a href="https://huggingface.co/Amazon-FMR/Ergo-dspark">Amazon’s DSpark drafter</a>.
+You can run the pair with the usual drafter flag.</p>
+<div><pre><code data-language="bash">llmd --model=hf://Amazon-FMR/Ergo \
+    --speculative-drafter-model=hf://Amazon-FMR/Ergo-dspark
+</code></pre></div><h2 id="intel-gpus">Intel GPUs</h2>
+<p>ZML now uses native XeGPU kernels by default for FlashAttention and paged attention on Intel GPUs.
+On Battlemage, that covers both processing the prompt and generating tokens. Qwen4 uses Triton for its
+sparse attention on Intel.</p>
+<h2 id="fixes-and-improvements">Fixes and improvements</h2>
+<ul>
+<li><strong>Mistral Large 4</strong> could use the wrong sampling settings after the first token in a speculative verification
+step. llmd now applies each request’s settings to every token it verifies.</li>
+<li><strong>Streaming tool calls and reasoning</strong> could lose buffered text when a special token arrived. Fixed the
+Hermes and reasoning parsers, including Gemma 4, and a related issue where the parser passed the same token
+ID for several different pieces of text.</li>
+<li><strong>Mistral 5 Nano</strong> could hit an assertion in the CuTe MXFP4 kernel. The fix lets the kernel handle the model’s
+layer dimensions. In our validation run on a single RTX PRO 6000, Nano reached <strong>1,200 tok/s</strong> in aggregate
+at batch size 16.</li>
+<li><strong>Multi-GPU MXFP8 loading</strong> could corrupt the scales used to interpret quantized weights. Fixed the layout
+and added a four-GPU test that checks the loaded scales byte for byte.</li>
+<li><strong>Sparse attention</strong> now uses less temporary GPU memory during long prefills. On 2×GB300 with tensor parallelism,
+a 1,024-token Triton prefill went from <strong>4.42 GiB to 334 MiB</strong> of temporary memory.</li>
+<li>Fixed rotary position handling in sparse attention, improved numerical stability in Gated DeltaNet, and fixed
+DNeo decoding when running with a single data-parallel shard.</li>
+<li>Fixed incorrect checkpoint reads when an HTTP server ignores byte ranges and crashes on malformed redirects.
+Parallel downloads now synchronize Hugging Face directory reads and Google Cloud Storage credential refreshes.</li>
+</ul>
+<h2 id="under-the-hood">Under the hood</h2>
+<p>ZML’s new XeGPU support lets us write Intel kernels in Zig, just as we do for the other backends. We also
+extended Gated DeltaNet’s support for multiple updates per token across CUDA, ROCm, Metal, oneAPI, and TPU.
+The loader can now convert MXFP8 weights to BF16 at load time for layers that need it.</p>
+<p>This week also brought fixes for numeric conversions in CuTe, Triton, and Mosaic TPU, a resource leak when
+querying executable memory usage, and a Triton compiler error when reducing over the last axis.</p>
+<h2 id="try-it-today">Try it today</h2>
+<p>Container images are available on <a href="https://hub.docker.com/r/zmlai/llmd">Docker Hub</a> and
+<a href="https://huggingface.co/containers/zml/llmd">Hugging Face Containers</a>. To try speech, expose one accelerator
+to the server and open <code>http://localhost:8000/ui/speech</code> once the model has loaded.</p>
+<p><strong>NVIDIA</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --shm-size=32GB --gpus=device=0 -e HF_TOKEN -it zmlai/llmd:cuda \
+    --model=hf://gradium/phonon-31m-en
+</code></pre></div><p><strong>AMD</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --shm-size=32GB --device=/dev/kfd --device=/dev/dri -e HF_TOKEN \
+    -e ROCR_VISIBLE_DEVICES=0 -it zmlai/llmd:rocm \
+    --model=hf://gradium/phonon-31m-en
+</code></pre></div><p><strong>Intel</strong></p>
+<div><pre><code data-language="bash">docker run -p 8000:8000 --device=/dev/dri -e HF_TOKEN -e ONEAPI_DEVICE_SELECTOR=level_zero:0 -it zmlai/llmd:oneapi \
+    --model=hf://gradium/phonon-31m-en
+</code></pre></div><p>For text generation, you can try Qwen3.8-27B on TPU or the FP8 checkpoint on a Mac.</p>
+<p><strong>Google TPU</strong></p>
+<div><pre><code data-language="bash">docker run --net=host --privileged -e HF_TOKEN -it zmlai/llmd:tpu \
+    --model=hf://Qwen/Qwen3.8-27B
+</code></pre></div><p><strong>Apple Metal</strong></p>
+<div><pre><code data-language="bash">brew install zml/zml/llmd
+llmd --model=hf://Qwen/Qwen3.8-27B-FP8 --batch-size=1
+</code></pre></div><p>Merry Christmas from all of us at ZML!</p>
+
+      </div></div>
