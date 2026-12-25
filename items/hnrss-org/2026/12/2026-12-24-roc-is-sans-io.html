@@ -1,0 +1,82 @@
+<div id="readability-page-1" class="page"><div><p><a href="https://www.roc-lang.org" rel="external">Roc</a> is a new programming language that just hit <a href="https://rtfeldman.com/roc-0.1.0" rel="external">v0.1</a>. As its landing page would tell you, it is a fast, friendly, functional language. Roc was created by Richard Feldman. He is also the host of the fantastic podcast <a href="https://shows.acast.com/software-unscripted" rel="external">Software Unscripted</a>, likely where I first heard about Roc many years ago.</p><p>I have been following Roc from afar for a few years, but never quite tried it out. It was going through a lot of design and syntax changes, and the compiler and standard library were being rewritten. Listening to Richard talk about Roc in his podcast, I was interested in its design, focus, and choices. Once I saw Roc v0.1 released, I decided to try it out for real by going through the <a href="https://www.roc-lang.org/tutorial/" rel="external">tutorial</a>.</p><p>Roc has a lot of interesting aspects that make it powerful:</p><ul><li>automatic <a href="https://www.roc-lang.org/tutorial/#tag-union-types" rel="external">tag unions</a></li><li>elegant <a href="https://www.roc-lang.org/tutorial/#error-handling" rel="external">error handling</a></li><li><a href="https://www.roc-lang.org/tutorial/#nominal-types" rel="external">nominal types and type modules</a></li><li><a href="https://rtfeldman.com/roc-0.1.0#fast-programs" rel="external">really good performance</a></li><li>very few ways a Roc program can actually <a href="https://www.roc-lang.org/tutorial/#crashing" rel="external">crash</a><sup id="fr-1-1"><a href="https://arjunbajaj.com/roc-is-sans-io/#fn-1">[1]</a></sup></li><li>compiles to binaries, static/shared libraries, and Wasm</li></ul><p>The most interesting one to me, however, is that Roc itself is a pure language, and to do any side effects, you need to provide it a <a href="https://www.roc-lang.org/tutorial/#platforms" rel="external"><code>platform</code></a><sup id="fr-2-1"><a href="https://arjunbajaj.com/roc-is-sans-io/#fn-2">[2]</a></sup>. The purity is enforced by the compiler: an <em><strong>effectful</strong></em> function (one that leads to a side effect) in Roc needs to end with an <code>!</code>, like <code>echo!</code> (which would print to <code>stdout</code>, an IO interface)<sup id="fr-3-1"><a href="https://arjunbajaj.com/roc-is-sans-io/#fn-3">[3]</a></sup>. And a pure function cannot call an effectful function at all.</p><p>But there are no side effects inside Roc’s standard library or language<sup id="fr-4-1"><a href="https://arjunbajaj.com/roc-is-sans-io/#fn-4">[4]</a></sup>, so you cannot do <code><span><span>Time</span><span>.</span><span>sleep_ms!</span><span>(</span><span>1000</span><span>)</span></span></code> or <code><span><span>Tcp</span><span>.</span><span>connect!</span><span>(</span><span>)</span></span></code>. To do this, your <code>platform</code> needs to provide those functions.</p><p>A Roc platform’s main job is to essentially expose function calls from the host to your program. The host, however, can be anything. It could be a program exposing modules and functions from a standard library, packages/crates, or your own code, written in a systems language like Rust, Zig, Go, or C/C++. All Roc needs from the host are a few functions for memory management, and <code>crash/expect/dbg</code> handlers. The rest is IO functions that you need for your app.</p><p>This allows for a design where:</p><ol><li>all pure logic stays in Roc, a statically typed and ergonomic language</li><li>the interface between your Roc program and the host is as narrow as possible</li><li>the side-effect code in the host language: <ul><li>can have a much smaller surface area</li><li>is easier to reason about</li><li>is easier to test for bugs</li><li>can be swapped for a simulated/mock interface</li></ul></li></ol><p>We could write our own platforms or use one of the many being developed by others. Check out <a href="https://lukewilliamboswell.github.io/roc-awesome" rel="external"><code>roc-awesome</code></a> for platforms, packages, and other resources.</p><p>What this adds up to is that Roc has no <em>ambient IO</em>. There is no clock, socket, or file that a function or a deeply nested library can reach for on its own. Every effect comes from the host, every function that uses an effect has to be marked as effectful in its name and its type, and you need to pass or call those effects in the topmost layers of your code.</p><p>This makes Roc a natural fit for the <code>sans-io</code> programming model. The idea is to write pure functions and state machines that encapsulate deterministic behavior, and then expose IO only at the topmost layers to drive it.</p><p>In most large applications, DST (deterministic simulation testing) and verifying correctness are extremely hard to achieve after the fact unless every part of the application is designed with it in mind from the start. The usual causes are calling IO functions such as clocks, random number generators, and networking, in deeply nested supposedly pure functions. Due to the enforced separation of the platform and your code in Roc, you could swap a real host for a simulated host or pure Roc code and ensure end-to-end determinism.</p><p>We can see this trend in other languages as well. Zig 0.16 introduced the <a href="https://ziglang.org/download/0.16.0/release-notes.html#IO-as-an-Interface" rel="external"><code>std.Io</code> interface</a>. Just like its memory allocator interface, you pass an IO interface to functions that need it. You can swap that <code>Io</code> implementation with another one in tests, for example.</p><p>Keeping IO out of libraries is not just a default in Roc, it is the only way to write libraries that can work across different platforms. The <a href="https://github.com/roc-lang/http" rel="external"><code>http</code> library</a> only implements data structures. A platform would bring the functions required to actually open connections and send the packets over the wire. Another example is <a href="https://github.com/niclas-ahden/roc-pg" rel="external"><code>roc-pg</code></a>, a Postgres client. The library itself is implemented in Roc, but it takes effectful functions (that need to come from the host) for establishing TCP connections and generating random numbers. They demonstrate different styles: the <code>http</code> library is <code>sans-io</code> in the strict sense, where it doesn’t have anything to do with IO at all, and the <code>roc-pg</code> library drives IO by itself, but only through the IO functions you hand it, much like passing an <code>Io</code> in Zig.</p><p>Here is an example of a pure Roc module implementing a traffic light and pedestrian crossing state machine.</p><pre><code data-language="roc">Crossing := [].{
+	Pedestrians : [Walk, DontWalk]
+	Event : [Pressed, Elapsed]
+	Timer : [NoTimer, After(U64)]
+
+	Phase := [Green, Yellow, Red(Pedestrians)].{
+		is_eq : _
+
+		to_inspect : Phase -&gt; Str
+		to_inspect = |phase| {
+			(cars, people) = Crossing.lights(phase)
+			"Cars: ${Str.inspect(cars)}\tPedestrians: ${Str.inspect(people)}"
+		}
+	}
+
+	step : Phase, Event -&gt; Phase
+	step = |phase, event| match (phase, event) {
+		(Green, Pressed) =&gt; Yellow
+		(Yellow, Elapsed) =&gt; Red(Walk)
+		(Red(Walk), Elapsed) =&gt; Red(DontWalk)
+		(Red(DontWalk), Elapsed) =&gt; Green
+		_ =&gt; phase
+	}
+
+	lights : Phase -&gt; ([Green, Yellow, Red], Pedestrians)
+	lights = |phase| match phase {
+		Green =&gt; (Green, DontWalk)
+		Yellow =&gt; (Yellow, DontWalk)
+		Red(pedestrians) =&gt; (Red, pedestrians)
+	}
+
+	timer : Phase -&gt; Timer
+	timer = |phase| match phase {
+		Green =&gt; NoTimer
+		Yellow =&gt; After(1000)
+		Red(Walk) =&gt; After(2000)
+		Red(DontWalk) =&gt; After(500)
+	}
+}
+
+Cx : Crossing
+
+expect Cx.step(Green, Elapsed) == Green
+expect Cx.step(Yellow, Pressed) == Yellow
+expect Cx.step(Red(Walk), Pressed) == Red(Walk)
+
+expect Cx.lights(Red(DontWalk)) == (Red, DontWalk)
+expect Cx.lights(Cx.step(Red(DontWalk), Elapsed)) == (Green, DontWalk)
+expect Cx.lights(Cx.step(Yellow, Elapsed)) == (Red, Walk)
+
+expect Cx.timer(Green) == NoTimer
+expect Cx.timer(Cx.step(Green, Pressed)) == After(1000)
+expect Cx.timer(Cx.step(Red(Walk), Elapsed)) == After(500)</code></pre><p>Notice what this module does not do. It never sleeps or reads any clocks. The <code>timer</code> function only returns its desired effect (waiting for a time period, or not waiting at all). The execution of the effect is up to the caller. Because of this, the tests above can walk through the state machine step by step and assert correctness.</p><p>Here is a <code>main.roc</code> file which prints the signal status, accepts input on the CLI, and does the actual sleeping.</p><pre><code data-language="roc">app [main!] {
+	pf: platform "https://github.com/roc-lang/basic-cli/releases/download/0.28.1/7brgwR8YUqfeGrkdfF1V4GPPN7DnP7ftqub9KcrTEZtr.tar.zst"
+}
+
+import Crossing
+
+import pf.OsStr
+import pf.Sleep
+import pf.Stdout
+import pf.Stdin
+
+main! : List(OsStr) =&gt; Try({}, _)
+main! = |_| run!(Crossing.Phase.Green)
+
+run! : Crossing.Phase =&gt; Try({}, _)
+run! = |phase| {
+	Stdout.line!(Str.inspect(phase))?
+
+	match Crossing.timer(phase) {
+		NoTimer =&gt; {
+			Stdout.line!("\nPress Enter to cross.")?
+			_ = Stdin.line!() ? |_| Exit(1)
+			run!(Crossing.step(phase, Pressed))
+		}
+		After(milliseconds) =&gt; {
+			Sleep.millis!(milliseconds)?
+			run!(Crossing.step(phase, Elapsed))
+		}
+	}
+}</code></pre><p>There are only three effectful functions required for this program: a function to sleep, an input trigger, and an output function to reflect the new state. In the physical world, we could use the same <code>Crossing.roc</code> module above with a different platform targeting GPIO input from microcontrollers.</p><h2 id="roc-on-microcontrollers">Roc on Microcontrollers<a aria-label="Link to this section" href="#roc-on-microcontrollers"></a></h2><p>Roc has many of the properties I always wanted in a programming language: easier to read and write than systems languages, yet compiling to native binaries, making <code>sans-io</code> programming the norm, and having a strong type system. These properties are especially helpful in embedded development where the loop of writing code to flashing and testing is much slower than otherwise.</p><p>Once I started playing around with Roc, I decided to see whether I could get it running on microcontrollers, and the answer is yes! While Roc does not compile to those targets today, I <a href="https://github.com/cosmoroc/roc/tree/add-rp-mcu-targets" rel="external">forked</a> and added support for the architectures the Raspberry Pi RP2040/RP2350 microcontrollers use (I’ll upstream it soon).</p><p>I’m building a project called <a href="https://github.com/cosmoroc/picoroc" rel="external"><code>picoroc</code></a> to expose the capabilities of the Pico SDK and then build abstractions in Roc on top of it. Currently the repo is empty. I’m preparing for a small release soon. My plan is to extend this into a <code>microroc</code> project to add support for more microcontrollers, and build a suite of <code>sans-io</code> modules for embedded development.</p><p>Here’s to safer, simpler, and more secure embedded development!</p><p>I’ll talk more about the design of <code>picoroc</code> and using it to build embedded firmware in the next post.</p><hr><p><em>Thanks to <a href="https://github.com/lukewilliamboswell" rel="external">Luke Boswell</a> and <a href="https://github.com/niclas-ahden" rel="external">Niclas Åhdén</a> for reading a draft of this post and sharing their feedback, and to <a href="https://github.com/rtfeldman" rel="external">Richard Feldman</a> for the encouragement.</em></p><section><ol><li id="fn-1"><p>Roc programs can crash in a few ways:</p> <ul><li>running out of memory (<code>OOM</code>)</li><li>running out of address space for variable-length collections such as <code>Str</code> or <code>List</code> (which is unlikely before running out of memory first)</li><li>the <code>crash</code> keyword which can manually crash the program</li><li>through integer operations that overflow such as <code><span><span>x</span><span> +</span><span> y</span></span></code> or integer division by zero, but Roc has checked arithmetic functions to avoid this.</li></ul> <p>Most importantly, since the crash handler is implemented in the host, you can handle a crash gracefully instead of terminating the whole process, for example by restarting the Roc program with a new initial state or the last known good state, like the BEAM allows you to do for processes. <a href="https://arjunbajaj.com/roc-is-sans-io/#fr-1-1">↩</a></p></li><li id="fn-2"><p>Roc does include a default platform called <code>echo</code>, but it has only one function, <code>echo!</code> which prints to <code>stdout</code>. <a href="https://arjunbajaj.com/roc-is-sans-io/#fr-2-1">↩</a></p></li><li id="fn-3"><p>If an effectful function ends without an <code>!</code>, the compiler raises a warning, but continues to compile. <a href="https://arjunbajaj.com/roc-is-sans-io/#fr-3-1">↩</a></p></li><li id="fn-4"><p>Except <code>crash</code> (which crashes the program with an error), <code>expect</code> (usually used for testing), and <a href="https://www.roc-lang.org/docs/stable/langref/statements/#dbg" rel="external"><code>dbg</code></a> (prints to <code>stderr</code>), which are statements, and you can call them from both pure and effectful functions. <code>dbg</code> is only intended for development and debugging, so when you build for release, you get a warning if you still have calls to <code>dbg</code> anywhere in your code. <a href="https://arjunbajaj.com/roc-is-sans-io/#fr-4-1">↩</a></p></li></ol></section></div><p>Written by a human.<br>AI was only used to proofread and polish. The ideas and prose are mine.</p></div>
