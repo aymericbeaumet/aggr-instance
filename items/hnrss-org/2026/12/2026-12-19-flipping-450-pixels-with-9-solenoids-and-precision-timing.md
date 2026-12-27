@@ -12,6 +12,8 @@ html: 2026-12-19-flipping-450-pixels-with-9-solenoids-and-precision-timing.html
 remote_preview:
   url: https://i.ytimg.com/vi/t78lDbjub_c/hqdefault.jpg
   alt: Flipping 450 pixels with 9 solenoids and precision timing [video]
+extra:
+  duration_seconds: 2320
 ---
 
 Article URL: [https://www.youtube.com/watch?v=t78lDbjub_c](https://www.youtube.com/watch?v=t78lDbjub_c)

@@ -1,0 +1,125 @@
+<div id="readability-page-1" class="page"><div><div><p><strong>Editor's note.</strong> <a href="https://news.ycombinator.com/item?id=51075712">I've received quite a few requests</a> for benchmarks against simdjson. The motivation behind this series is to share the underlying algorithm for parsing JSON on the GPU and, admittedly, show off <a href="https://github.com/friendlymatthew/pleasant"><code>pleasant</code></a> a little.</p><p>I've been working locally on getting this parser to outperform simdjson in both raw throughput and energy efficiency. <strong>And it's very promising (I swear).</strong> To guide the optimizations, I'm using <a href="https://github.com/friendlymatthew/pleasant/blob/0db1078a6d1e849093a8fa9de0e5500029fe5ddc/src/graph.rs#L40-L64"><code>graph.profile()</code></a> to see how much GPU time each stage of the computation graph takes.</p><p>My plan is to dedicate a post to each stage of the algorithm, followed by a series of posts documenting the optimizations, profiling results, and benchmarks against simdjson.</p><p>In the meantime, I'd love for you to <a href="https://github.com/friendlymatthew/pleasant">give <code>pleasant</code> a spin</a> and let me know what you think!</p></div><p>GPUs can achieve <span>enormous computational throughput</span>
+on problems that can be <em>parallelized</em>, meaning the work can be divided into smaller tasks that run simultaneously. Originally designed for computer graphics, GPUs now accelerate everything from <span>matrix</span>
+multiplication to neural network training.</p><p>But what about problems like parsing? Consider the following JSON document:</p><pre><code>["hello, world", 28]</code></pre><p>There are 2 commas in this document, but only the second separates values. Imagine assigning a GPU thread to each comma. Both threads see exactly the same byte, and yet each needs to know what came before it to determine whether it’s inside a string.</p><p>The name of the game is figuring out how to express seemingly sequential problems like this in terms of parallel operations. <span>The GOAT himself, Raph Levien</span>
+, calls these problems <hover-video><span id="clip-3" popover=""><video playsinline="" controls="" preload="none" width="1854" height="1080" src="http://chunkofcoal.com/videos/raph_levien_saying_humbling.mp4" aria-label="Raph Levien: I want a good parallel computer - UCSC Colloquium"></video><a href="https://www.youtube.com/watch?v=c52ziyKOArc">Raph Levien: I want a good parallel computer - UCSC Colloquium</a></span></hover-video>. Me personally, I’d call them <em>blushingly parallel</em> on account of how excited I get when I discover parallelism where I least expect it.</p><p>In this series, I’ll show how we can <a href="https://github.com/friendlymatthew/pleasant/blob/main/examples/json/main.rs">parse JSON entirely on the GPU by reducing the problem to a handful of parallel primitives</a>. Along the way, we’ll implement each step using <a href="https://github.com/friendlymatthew/pleasant/tree/main#pleasant"><code>pleasant</code></a>, a Rust library I’ve been building that brings the ergonomics of Rust iterators to GPU programming.</p><p>In this first post, we’ll outline the algorithm, cover some background on GPU programming, and parallelize a finite state machine to identify strings in JSON.</p><h2 id="the-algorithm">The algorithm</h2><p>Our goal is to transform a sequence of bytes into a <em>tape</em>, a flat array of JSON tokens that captures the structure of the original document.</p><p>A <em>token</em> is the smallest meaningful unit of JSON. Things like strings, numbers, literals <code>true</code>, <code>false</code>, <code>null</code>, and punctuation <code>{</code>, <code>}</code>, <code>[</code>, <code>]</code>, <code>:</code>, <code>,</code> are all tokens.</p><p>We build the tape in 6 steps. Initially, each thread works on 1 byte. Once we’ve identified the tokens, each thread works on 1 token.</p><ol><li>determine whether the byte falls within a string</li><li>identify the beginning and end of each token by inspecting neighboring bytes</li><li>compute the nesting depth of each token</li><li>use each token’s nesting depth to locate the opening bracket or brace of its enclosing array or object</li><li>assemble the tape</li><li>verify that the token is well formed and its relationship with neighboring tokens and its parent conforms to the <a href="https://www.rfc-editor.org/rfc/rfc8259.html#section-2">JSON grammar defined in RFC 8259</a></li></ol><p>Before diving into the first step, it’s worth taking a moment to understand how GPUs execute parallel programs and the primitives we’ll be using throughout this series.</p><h2 id="background-gpu-programming-is-simt">Background: GPU programming is SIMT</h2><p>GPUs follow a parallelism model called SIMT (single instruction, <em>multiple threads</em>). You write a shader (code that runs on the GPU) from the perspective of 1 thread, and thousands of threads execute that same shader on different pieces of data.</p><p>To a chunk of coal like me, SIMT is intuitive for problems like converting an image to <span>grayscale</span>
+. Each thread takes a pixel and computes a weighted sum of its red, green, and blue components. We call problems like this <em>embarrassingly parallel</em> because each thread can work entirely independently.</p><p>Computing the average brightness of the entire image, however, requires some coordination. Each thread can still compute the brightness of its pixel independently, but those results eventually need to be combined.</p><p>GPUs organize threads into <em>workgroups</em>, allowing threads within a workgroup to communicate through shared memory and synchronize using <em>barriers</em>. Since synchronization can leave threads waiting on one another, it’s generally wise to keep as much work local to each thread as possible.</p><h2 id="some-parallel-primitives-map-and-prefix-scan">Some parallel primitives: map and prefix scan</h2><p>Our grayscale conversion is an example of a <em>map</em>, a parallel primitive that applies a function to each element of a sequence independently.</p><p>Another particularly useful primitive is the <em>prefix scan</em>, which computes a running result for each element of a sequence. A familiar example is the <em>prefix sum</em>, a prefix scan using addition.</p><div><pre><code data-language="text">Input:       [1, 2, 3,  4,  5]
+Prefix sum:  [1, 3, 6, 10, 15]
+</code></pre></div><h2 id="parallelizing-a-prefix-sum">Parallelizing a prefix sum</h2><p>At first glance, a prefix sum seems inherently sequential since each result depends on the previous one. But with a little rearranging, we can sniff out some parallelism.</p><p>Consider computing the prefix sum of the integers from 1 through 8. The trick is to build a reduction tree and hold on to the intermediate sums. By the time we’ve computed the sum of the entire input, we’ll have computed a handful of prefix sums along the way.</p><p>During the <em>up-sweep</em>, we compute partial sums over increasingly large contiguous ranges. During the <em>down-sweep</em>, we propagate known prefixes through the tree to compute the remaining prefix sums. The exciting part of this arrangement is that all additions at a given level of either sweep can happen <em>in parallel</em>.</p><scan-tree data-kind="sum">Exclusive prefix sum: 0, 1, 3, 6, 10, 15, 21, 28</scan-tree><p>In this example, we performed 11 additions across 5 parallel rounds. More generally, this algorithm (Brent–Kung) requires $O(n)$ total work and $O(\log n)$ parallel depth. We call this algorithm <em>work-efficient</em> because it performs asymptotically the same amount of work as a sequential scan.</p><p>Brent–Kung is one of many parallel prefix scan algorithms. If you’re curious about how these algorithms are implemented on the GPU, <a href="https://developer.nvidia.com/gpugems/gpugems3/part-vi-gpu-computing/chapter-39-parallel-prefix-sum-scan-cuda">this is a good place to start</a>.</p><h2 id="generalizing-the-prefix-sum">Generalizing the prefix sum</h2><p>What’s particularly interesting about our parallel prefix sum is how little it relies on addition itself.</p><p>A sequential prefix sum accumulates values from left to right, whereas Brent–Kung groups them according to a reduction tree. Both produce the same results because integer addition is <em>associative</em>.</p><p>$$(a + b) + c = a + (b + c)$$</p><p>Again, I’m just a chunk of coal, so I like to remember associativity as <em>the parentheses don’t matter</em>. The order of the operands, on the other hand, can still matter.</p><p>An <em>exclusive</em> prefix sum includes only the values preceding the current element. At index 0, that prefix is empty, so we use the <em><span>identity element</span>
+</em>for addition.</p><p>$$0 + a = a + 0 = a$$</p><p>These 2 properties are sufficient to generalize our parallel prefix scan to an entire class of algebraic structures known as <em>monoids</em>.</p><p>Formally, a <em>monoid</em> is a set $M$ with an associative binary operation <span tabindex="0" aria-describedby="operation-help">$\star : M \times M \to M$</span> and an identity element $e \in M$. That is, for all $a, b, c \in M$,</p><p>$$(a \star b) \star c = a \star (b \star c)$$</p><p>$$e \star a = a \star e = a$$</p><p>For a more thorough introduction to monoids, I’d recommend <a href="https://fsharpforfunandprofit.com/posts/monoids-without-tears/">Monoids Without Tears</a>.</p><p>Here are 4 familiar examples of monoids.</p><table><thead><tr><th>Set</th><th>Operation</th><th>Identity</th></tr></thead><tbody><tr><td>Integers</td><td>Addition $(+)$</td><td>$0$</td></tr><tr><td>Integers</td><td>Multiplication $(\times)$</td><td>$1$</td></tr><tr><td>Booleans</td><td>Logical OR $(\lor)$</td><td>$\mathrm{false}$</td></tr><tr><td>Strings</td><td>Concatenation</td><td>Empty string $\varepsilon$</td></tr></tbody></table><p>From a programming perspective, we can implement a work-efficient parallel prefix scan once and reuse it <strong>for any monoid</strong>. And as we’ll see shortly, we can get pretty creative with the monoids we construct and the problems we solve with them.</p><h2 id="pleasant"><code>pleasant</code></h2><p><em>“<span>Good god, another section that doesn't dive into the algorithm?</span>
+”</em></p><p>Last section before we dive into the algorithm, I swear!</p><p>So far, we’ve been describing parallel algorithms at a fairly high level. Implementing them on the GPU introduces a number of additional concerns, from partitioning work across workgroups to managing intermediate buffers and synchronizing threads.</p><p>My JSON parser is built on top of <a href="https://github.com/friendlymatthew/pleasant"><code>pleasant</code></a>, a Rust library I’ve been building to abstract these concerns behind a small set of composable parallel primitives.</p><p>The API borrows heavily from Rust’s iterators. In fact, here’s the entire compute pipeline we’ll be deriving in this post. Given a GPU buffer of JSON bytes, it determines which bytes fall inside a string.</p><div><pre><code data-language="rust">let string_state = input
+    .iter()
+    .map(transition)
+    .exclusive_prefix_scan(ComposeTransitions)
+    .map(|prefix| prefix.from_outside);
+</code></pre></div><p><code>pleasant</code> compiles chains of iterator operations into compute shaders, fusing operations where possible to avoid materializing intermediate results in GPU memory.</p><p>Perhaps my favorite feature of <code>pleasant</code> is that its reductions and prefix scans are generic over user-defined monoids. <code>ComposeTransitions</code> happens to be one such monoid.</p><h2 id="step-1-does-my-byte-fall-inside-a-string">Step 1: does my byte fall inside a string?</h2><p>Let’s revisit the 2 commas from earlier. Before we can identify tokens, we need to mask out punctuation inside strings, including the comma in <code>"hello, world"</code>.</p><pre><code>["hello, world", 28]</code></pre><p>One approach might be to map every quote to a <code>1</code> and everything else to a <code>0</code>, then compute an exclusive prefix sum. This way, if an odd number of quotes precede a byte, it must be inside a string.</p><pre><code>Byte        [ " h e l l o ,   w o r l d " ,   2 8 ]
+Quote?      0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0
+Prefix Sum  0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 2 2 2 2 2
+Inside?     0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0</code></pre><p>This works until we encounter escaped quotes. We now need to distinguish between quotes that delimit strings and quotes that are themselves part of a string. And to complicate things further, backslashes can themselves be escaped. For example, consider this JSON document.</p><pre><code>["6\"", 28]</code></pre><p>Our prefix sum counts 3 quotes before the comma, so we end up masking out the very comma that separates the 2 values. By the time we reach the middle quote, everything after becomes incorrect.</p><pre><code>Byte        [ " 6 \ " " ,   2 8 ]
+Quote?      0 1 0 0 1 1 0 0 0 0 0
+Prefix Sum  0 0 1 1 1 2 3 3 3 3 3
+Inside?     0 0 1 1 1 0 1 1 1 1 1</code></pre><h2 id="a-finite-state-machine-for-identifying-strings">A finite state machine for identifying strings</h2><p>If we were parsing JSON sequentially, we could walk through the document using a finite state machine to track which of 3 possible string states we’re in:</p><ul><li><strong>Outside</strong> — we’re outside a string</li><li><strong>Inside</strong> — we’re inside a string</li><li><strong>Escaped</strong> — we’re inside a string and the next byte is escaped</li></ul><p>We start in the <code>Outside</code> state. And upon encountering a quote, we transition to <code>Inside</code>. If we encounter a backslash inside a string, we transition to <code>Escaped</code>. From there, regardless of what byte we encounter next, we transition back to <code>Inside</code>.</p><p>Let’s revisit the example that broke our first approach and trace the state immediately before consuming each byte.</p><json-trace><figure><figcaption>We start outside the string (O). Hover over or tap a byte to follow the transition from the state on its left to the one on its right.</figcaption><div role="radiogroup" aria-label="String state before and after each byte"><p>
+<label>
+<span>[</span></label></p><p>
+<label>
+<span>"</span></label></p><p>
+<label>
+<span>6</span></label></p><p>
+<label>
+<span>\</span></label></p><p>
+<label>
+<span>"</span></label></p><p>
+<label>
+<span>"</span></label></p><p>
+<label>
+<span>,</span></label></p><p>
+<label>
+<span>␣</span></label></p><p>
+<label>
+<span>2</span></label></p><p>
+<label>
+<span>8</span></label></p><p>
+<label>
+<span>]</span></label></p></div></figure></json-trace><p>Sequentially, this makes sense. But parallelizing this seems tricky because each thread depends on the state produced by the thread before it. We could have each thread wait for its left neighbor to resolve its string state, but this is neither parallel nor fun.</p><p>The key observation is that there are only 3 possible incoming states, so each thread can afford to speculate and compute the outgoing state for its byte under all 3 possibilities. In doing so, we’ve traded a little redundant computation for the ability to process every byte independently.</p><p>We can formally represent this by associating each byte $b$ with a transition function $f_b : S \to S$, where $S = \lbrace \text{outside}, \text{inside}, \text{escaped} \rbrace$.</p><p>Conveniently, our state machine only distinguishes between 3 kinds of bytes, so we only need to define 3 transition functions.</p><pre><code>quote(outside) =&gt; inside
+quote(inside)  =&gt; outside
+quote(escaped) =&gt; inside
+
+backslash(outside) =&gt; outside
+backslash(inside)  =&gt; escaped
+backslash(escaped) =&gt; inside
+
+anything_else(outside) =&gt; outside
+anything_else(inside)  =&gt; inside
+anything_else(escaped) =&gt; inside
+</code></pre><p>We can now map every byte in our input to its corresponding transition function in parallel. Of course, we still don’t know which of the 3 possible incoming states each byte will actually encounter. For that, we need a way to <span>stitch</span>
+these functions together in parallel.</p><h2 id="composing-transitions">Composing transitions</h2><p>The transition function for a sequence of bytes is simply the composition of their individual transition functions. For example, the transition function for <code>\"</code> is $h = \mathrm{quote} \circ \mathrm{backslash}$.</p><div><pre><code data-language="text">h(outside) = quote(backslash(outside)) = inside
+h(inside)  = quote(backslash(inside))  = inside
+h(escaped) = quote(backslash(escaped)) = outside
+</code></pre></div><p>Notice that transition functions are closed under composition. Whether we’re consuming 1 byte or 1 billion bytes, their combined effect is still a function $S \to S$ that we can represent with just 3 values, 1 for each incoming state.</p><p>And I must be the luckiest boy in the world, because function composition is associative.</p><p>$$(h \circ g) \circ f = h \circ (g \circ f)$$</p><p>Function composition isn’t <em>commutative</em>, but as long as we apply our transitions in input order, <span>it's all good, man.</span></p><p>Recall that the identity element gives us the result for an empty prefix. In our case, consuming 0 bytes leaves the string state unchanged, so our identity is simply $\mathrm{id}(s) = s$. Composing it with any transition function $f$ gives us</p><p>$$\mathrm{id} \circ f = f \circ \mathrm{id} = f.$$</p><p><span>We've found ourselves a monoid!</span>
+Our set consists of the transition functions for all possible byte sequences, our operation is composition, and our identity is the transition function for the empty sequence.</p><p>We can now perform an <em>exclusive prefix scan</em> over our transition functions to compute the combined effect of all the bytes preceding each byte.</p><p>Let $f_i$ be the transition function for the byte at index $i$. The first byte has an empty prefix, so $p_0 = \mathrm{id}$. For $i &gt; 0$, the scan produces</p><p>$$p_i = f_{i-1} \circ \cdots \circ f_0.$$</p><p>Since we always start the document outside a string, recovering the incoming state of each byte requires just 1 final map.</p><p>$$s_i = p_i(\text{outside})$$</p><p>Here’s what the entire computation looks like for our running example. It’s the same Brent–Kung algorithm from earlier, except we’re composing functions instead of adding integers.</p><p>Each node in the tree represents a transition function. Each row maps an incoming state to an outgoing state. For example, <code>I → E</code> means that starting in <code>Inside</code> and consuming the bytes covered by that node leaves us in <code>Escaped</code>.</p><p>Hover over or tap a parent node to see how the 2 functions compose.</p><scan-tree id="json-scan" data-kind="json" data-bytes="[&quot;6\&quot;&quot;, 28]">Incoming states: O O I I E I O O O O O</scan-tree><p><span role="button" tabindex="0" aria-controls="json-scan" aria-pressed="false">Notice that the backslash at index 3 and the quote it escapes at index 4 belong to <em>different subtrees</em>. We can compute the combined effect of the 2 adjacent quotes before we even know whether the first is escaped.</span></p><h2 id="implementing-it-in-pleasant">Implementing it in <code>pleasant</code></h2><p>Here’s the pipeline from earlier. Each of these 3 operations corresponds directly to a step in the diagram above.</p><div><pre><code data-language="rust">let string_state = input
+    .iter()
+    .map(transition)
+    .exclusive_prefix_scan(ComposeTransitions)
+    .map(|prefix| prefix.from_outside);
+</code></pre></div><p>Pretty pleasant.</p><h2 id="mapping-bytes-to-transition-functions">Mapping bytes to transition functions</h2><p>Each node in the diagram is a lookup table for a function $S \to S$. Since there are only 3 possible inputs, we can store the entire function in a struct with 3 fields.</p><div><pre><code data-language="rust">use pleasant::{Expr, GpuStruct, Monoid};
+
+const OUTSIDE: u32 = 0;
+const INSIDE: u32 = 1;
+const ESCAPED: u32 = 2;
+
+// each field gives the final state for one possible starting state
+#[derive(Clone, Copy, GpuStruct)]
+#[repr(C)]
+struct Transition {
+    from_outside: u32,
+    from_inside: u32,
+    from_escaped: u32,
+}
+</code></pre></div><p>The first map, <code>.map(transition)</code>, builds a <code>Transition</code> for each byte. For example, a backslash maps to the triple <code>(OUTSIDE, ESCAPED, INSIDE)</code>.</p><p>An <code>Expr&lt;T&gt;</code> represents a computation that produces a value of type <code>T</code> on the GPU. In <code>pleasant</code>, <code>condition.select(a, b)</code> is equivalent to the ternary expression <code>condition ? a : b</code>.</p><div><pre><code data-language="rust">fn transition(byte: Expr&lt;'_, u8&gt;) -&gt; Expr&lt;'_, Transition&gt; {
+    let is_quote = byte.eq(b'"');
+    let is_backslash = byte.eq(b'\\');
+
+    let from_outside = is_quote.select(INSIDE, OUTSIDE);
+    let from_inside = is_quote.select(OUTSIDE, is_backslash.select(ESCAPED, INSIDE));
+    let from_escaped = INSIDE;
+
+    Transition::expr(from_outside, from_inside, from_escaped)
+}
+</code></pre></div><h2 id="scanning-over-transition-functions">Scanning over transition functions</h2><p>The next operation, <code>.exclusive_prefix_scan(ComposeTransitions)</code>, composes the transitions preceding each byte. To tell <code>pleasant</code> how to combine them, we implement the <code>Monoid</code> trait for <a href="https://github.com/friendlymatthew/pleasant/blob/0db1078a6d1e849093a8fa9de0e5500029fe5ddc/examples/json/strings.rs#L27-L60"><code>ComposeTransitions</code></a>. The identity maps each state to itself, and <code>combine</code> composes 2 transitions in input order.</p><div><pre><code data-language="rust">struct ComposeTransitions;
+
+impl Monoid for ComposeTransitions {
+    type Element = Transition;
+
+    fn identity(&amp;self) -&gt; Transition {
+        Transition {
+            from_outside: OUTSIDE,
+            from_inside: INSIDE,
+            from_escaped: ESCAPED,
+        }
+    }
+
+    fn combine&lt;'a&gt;(
+        &amp;self,
+        earlier: Expr&lt;'a, Transition&gt;,
+        later: Expr&lt;'a, Transition&gt;,
+    ) -&gt; Expr&lt;'a, Transition&gt; {
+        let apply = |state: Expr&lt;'a, u32&gt;| {
+            let is_outside = state.eq(OUTSIDE);
+            let is_inside = state.eq(INSIDE);
+
+            is_outside.select(
+                later.from_outside,
+                is_inside.select(later.from_inside, later.from_escaped),
+            )
+        };
+
+        Transition::expr(
+            apply(earlier.from_outside),
+            apply(earlier.from_inside),
+            apply(earlier.from_escaped),
+        )
+    }
+}
+</code></pre></div><p>The <code>apply</code> closure evaluates <code>later</code> at a given state. Calling it on each of the 3 outputs of <code>earlier</code> gives us the lookup table for $\mathrm{later} \circ \mathrm{earlier}$.</p><h2 id="recovering-the-string-state">Recovering the string state</h2><p>Each prefix now tells us where we’d end up from any of the 3 starting states. Since the document starts outside a string, the final map simply reads <code>prefix.from_outside</code>.</p><p>We can now compile and run the pipeline.</p><div><pre><code data-language="rust">let states = string_state.compile()?.run()?;
+</code></pre></div><p>Each entry in the output buffer encodes the incoming state of the byte directly above it.</p><pre><code>Byte        [ " 6 \ " " ,   2 8 ]
+State       O O I I E I O O O O O
+Buffer      0 0 1 1 2 1 0 0 0 0 0</code></pre><p>The sequence <code>E I O</code> tells us that the first quote is escaped, the second closes the string, and the comma separates the 2 array elements, exactly as we’d expect.</p><h2 id="just-some-thoughts">Just some thoughts</h2><p>There’s nothing particularly JSON-specific about this technique. The transition functions of any deterministic finite state machine form a monoid under composition.</p><p>I guess the practical consideration is that the cost of representing and composing these functions grows with the size of the state space. For our purposes, 3 states seems like a good deal.</p><p>In the next post, we’ll use our newly acquired string state to identify the boundaries of JSON tokens and introduce another parallel primitive called <em>stream compaction.</em></p></div></div>
