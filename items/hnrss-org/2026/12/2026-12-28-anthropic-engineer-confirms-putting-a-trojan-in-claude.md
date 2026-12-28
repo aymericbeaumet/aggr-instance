@@ -1,14 +1,14 @@
 ---
-title: Anthropic is becoming one of the greatest threats to scientific freedom
-link: https://twitter.com/mark_k/status/2134189805395120497
+title: Anthropic engineer confirms putting a trojan in Claude Desktop
+link: https://twitter.com/addyosmani/status/2137276318526148657
 source: hnrss-org
-published: 2026-12-19T14:06:24Z
-updated: 2026-12-19T14:06:24Z
-first_seen: 2026-12-19T18:44:44.538155321Z
+published: 2026-12-28T02:32:15Z
+updated: 2026-12-28T02:32:15Z
+first_seen: 2026-12-28T08:48:57.908062018Z
 authors:
-- fauigerzigerk
+- stefan_
 content: extracted
-html: 2026-12-19-anthropic-is-becoming-one-of-the-greatest-threats-to.html
+html: 2026-12-28-anthropic-engineer-confirms-putting-a-trojan-in-claude.html
 ---
 
 ## JavaScript is not available.
