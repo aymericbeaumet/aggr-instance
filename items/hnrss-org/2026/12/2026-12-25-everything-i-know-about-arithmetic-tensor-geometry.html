@@ -1,0 +1,74 @@
+<div id="readability-page-1" class="page"><div id="post-body-8897510880169684053" itemprop="description articleBody">
+<p>Arithmetic Tensor geometry is a major part of the machinery behind recent OpenAI proofs. I know very little about the subject but I thought I’d say something about the tiny bit I do know and how it connects to one of my own projects. It seems implausible that arithmetic tensor geometry is about liveness of variables in a compiler...</p>
+<p><a href="https://github.com/dpiponi/dice-nine"><code>dice-nine</code></a> is my library to compute probabilities for stochastic computer programs. It has a compilation stage and liveness analysis is crucial. If you want to simulate a game there may be 10<sup>100</sup> states achievable but you don’t want to explicitly build all of those states. <code>dice-nine</code>  discards state as quickly as it can and keeps only what it needs. This is also known as “frontier dynamic programming”.</p>
+<p>In <code>dice-nine</code> you can write</p>
+<pre><code>total = 0
+for i in range(100):
+  roll = d(6) + d(4) # what it looks like, rolling d6 and d4
+  total += roll</code></pre>
+<p>and it can give you the probability of each outcome without running over all 24<sup>100</sup> execution paths. It does the <i>equivalent</i> of running over all possible execution histories - the <code>d(n)</code> operation literally forks <code>n</code> threads in a virtual machine - but it merges threads that share the same value of <code>total</code> and it doesn’t keep <code>roll</code> alive at the end of each loop. So those 24<sup>100</sup> states don’t all get materialised. (My liveness analysis was poorly implemented and the AIs can do literally 1000x better but the version online is close to my own code unmodified.) The liveness analysis means <code>dice-nine</code> should perform well even if you unroll the loop and give the variables fresh names.</p>
+<pre><code>roll0 = d(6) + d(4)
+total0 = roll0
+roll1 = d(6) + d(4)
+total1 = total0 + roll1
+...</code></pre>
+<p><code>dice-nine</code> has fun features like assertions so you can compute conditional probabilities. So the code</p>
+<pre><code>assert(d(6) + d(6) == 7)</code></pre>
+<p>will count the ways to roll a 7 on 2d6.</p>
+<p>Even with liveness analysis, different rearrangements of the code can perform differently. Here is an example:</p>
+<pre><code>a = d(2) - 1
+b = d(2) - 1
+c = d(2) - 1
+assert a ^ b ^ c</code></pre>
+<p>This actually materialises eight states before the assertion prunes down half of them, and <code>dice-nine</code> will report 4 ways to get to the end.</p>
+<p>We can do better with</p>
+<pre><code>a = d(2) - 1
+b = d(2) - 1
+p = a ^ b
+c = d(2) - 1
+assert p ^ c</code></pre>
+<p>At the <code>p = ...</code> line we create an extra bit of state but immediately forget two bits. This is functionally the same. Now we only ever peak at four states and that can be immediately reduced to two before making another random draw.</p>
+<p>Let’s suppose that die rolls come on a fixed schedule with <code>a</code> determined at time 0, <code>b</code> at time 1 and <code>c</code> at time 2. And suppose we do other computations as fast as we can. Then using an imaginary Activity Monitor on that last execution gives a trace like this:</p>
+<p><img alt="Fixed schedule memory trace. One bit stays live between rolls, with brief peaks of three and two bits before memory is freed."></p>
+<p>We briefly jump to three bits when we assign <code>p</code> but we eliminate <code>a</code> and <code>b</code> and drop back to one. We briefly jump to two bits when we assign <code>c</code> and then we free everything.</p>
+<p>If we were paying rent for memory usage, that run would cost just over 2 bit-seconds.</p>
+<p>Now we’ll do something that’s a bit unmotivated but not too weird. We’ll allocate the assignment of <code>a</code>, <code>b</code> and <code>c</code> to points in the plane, for example the points on an equilateral triangle. We’ll decide the schedule for rolling the dice by sweeping a line at speed 1 across the plane. When the plane meets one of <code>a</code>, <code>b</code> or <code>c</code> we’ll do the rolls then. We may have to execute our code in a different order depending on the line we pick. Like:</p>
+<pre><code>a = d(2) - 1
+c = d(2) - 1
+p = a ^ c
+b = d(2) - 1
+assert p ^ b</code></pre>
+<p>Let me pick one line at random and sweep. Our memory trace might look like this, assuming now that our computations between rolls are very fast:</p>
+<p><img alt="Random sweep memory trace. One bit stays live between rolls, with brief peaks of three and two bits before memory is freed."></p>
+<p>I’ve picked a very simple code example here where even though the assignments may change order, we only ever use one bit except for infinitesimal moments. More complex problems with different rolls will have traces that do more up and down and will vary as we change the sweep.</p>
+<p>What’s the average over all random sweeps we could pick? We can use Monte Carlo to estimate:</p>
+<pre><code>import numpy as np
+import math
+
+p = np.array([
+    (0, 0),
+    (1, 0),
+    (1 / 2, math.sqrt(3)/2)
+])
+
+num_trials = 100000
+differences = []
+
+for _ in range(num_trials):
+    theta = np.random.uniform(0, 2 * np.pi)
+    n = np.array([np.cos(theta), np.sin(theta)])
+
+    t = n @ p.T
+
+    diff = np.max(t) - np.min(t) # extent of computation
+    differences.append(diff)
+
+print(np.mean(differences))</code></pre>
+<p>We get around <code>0.9549</code>. What is that? Well, for any convex body the average length when projected down to one dimension is perimeter / pi. Our example perimeter is 3. (This holds for a circle too - remember Buffon’s needle!) So it’s 3 / pi.</p>
+<p>As we sweep our line through our configuration, there is state held in memory that we need to keep alive. The line divides future and past and our memory pressure comes from what information we need to convey over the cut. The rent we pay for memory is the total area under our Activity Monitor curve.</p>
+<p>Now have a peek at <a href="https://raw.githubusercontent.com/openai/math/d8a83e95f2784780115951f4e26343f0de305676/preprints/Arithmetic-tensor-geometry-December-11-2026/paper.pdf">Arithmetic Tensor Geometry</a>, page 92, Theorem A.1. “The rank in the integrand is the size of the state space at the cut.” This is it! Their formula computes the expected rent we pay!</p>
+<p>You see <code>dice-nine</code> is actually a tensor network evaluator and at least part of Arithmetic Tensor Geometry is about how much state you need to carry to evaluate a tensor network. That theorem I mentioned is about a specific situation involving Abelian codes (which is what we have here) but this idea of pricing rents when evaluating tensor networks plays a key role in the subject even in the more general case. See “Integrating the cut bounds” on page 7 where it talks about the semi-perimeter. I’m yet to learn why this is a quantity worth studying but it’s suddenly a lot easier now I can relate it to something I’ve thought about. We can sort of motivate it by thinking not about time but the length of wires connecting die rolls.</p>
+<p>I like to be able to get to the point where I can fool myself into thinking I could have invented something. I was thinking about how <code>dice-nine</code> merges states and as a consequence must create entropy (in the sense of Landauer). I wondered if this led to some kind of invariant I could attach to a <code>dice-nine</code> program. I asked GPT Astra and the truth came tumbling out... Fundamentally I was asking about the wrong entropy - it's the entropy you keep that matters in ATG.</p>
+<p>But why <i>arithmetic</i>? <code>dice-nine</code> is actually smarter than I said. It was designed from day one to keep independent die rolls apart so it may use less memory than in my plots. And combinatorics requires big numbers, but arbitrary precision integers can be slow. So it works modulo <code>p</code> for various primes and uses the Chinese remainder theorem at the end to extract the large numbers. And here’s the other interesting coincidence: when you work modulo <code>p</code> you will sometimes find that combinations that would ordinarily not be considered independent become independent because their correlations are zero modulo <code>p</code>. And now I’ve exhausted everything I know about the subject. As far as I know the key interest value to number theorists comes from the fact that modulo <code>p</code> there are ways to find low rank factorizations of the kinds of expressions <code>dice-nine</code> computes.</p>
+
+</div></div>
