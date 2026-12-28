@@ -1,0 +1,150 @@
+<div id="readability-page-1" class="page"><article>
+                
+                  
+
+  
+  
+
+
+
+<details>
+<summary>AI coding agents</summary>
+<p>Use the official FastAPI skill for your installed version. Install it from your project directory:</p>
+<div><pre><code>uvx library-skills
+</code></pre></div>
+<p>See <a href="https://fastapi.tiangolo.com/ai-development/">Develop with AI</a>.</p>
+</details>
+<p>You can add an <strong>MCP server</strong> to your <strong>FastAPI</strong> application.</p>
+<h2 id="what-is-mcp">What is MCP?<a href="#what-is-mcp" title="Permanent link">¶</a></h2>
+<p>The <a href="https://modelcontextprotocol.io/docs/getting-started/intro">Model Context Protocol (MCP)</a> lets AI applications discover and use <strong>tools</strong> provided by a server.</p>
+<p>For example, if you have an online store, you can turn a Python function that checks your stock into a tool.</p>
+<p>An AI assistant (like Codex/ChatGPT or Claude) could call that tool to answer a question like "Do we have a plumbus in stock?"</p>
+<h2 id="install-fastapi-with-mcp-support">Install FastAPI with MCP support<a href="#install-fastapi-with-mcp-support" title="Permanent link">¶</a></h2>
+<p>Install <strong>FastAPI</strong> with the <code>mcp</code> extra to include <a href="https://gofastmcp.com/">FastMCP</a>.</p>
+<div><pre><code>$ uv add "fastapi[standard,mcp]"
+
+---&gt; 100%
+</code></pre></div>
+
+<h2 id="create-an-mcp-server">Create an MCP server<a href="#create-an-mcp-server" title="Permanent link">¶</a></h2>
+<p>Create a file <code>main.py</code> with the following code.</p>
+<div><pre><code>from fastapi import FastAPI
+
+app = FastAPI()
+mcp = app.mcp()
+
+stock = {"plumbus": 5, "portal-gun": 2}
+
+
+@mcp.tool
+def get_stock(item: str) -&gt; int:
+    """Get the number of units of an item in stock."""
+    return stock.get(item, 0)
+</code></pre></div>
+<p><code>app.mcp()</code> creates a <strong>FastMCP</strong> server at <code>/mcp</code>.</p>
+<p>The decorator <code>@mcp.tool</code> makes <code>get_stock</code> available as a tool. FastMCP uses the function's docstring and type annotations to tell clients what the tool does and what arguments it takes.</p>
+<h2 id="try-it-out">Try it out<a href="#try-it-out" title="Permanent link">¶</a></h2>
+<p>Run your app as usual.</p>
+<div><pre><code>$ uv run fastapi dev
+</code></pre></div>
+
+<p>Connect an MCP client to <code>http://127.0.0.1:8000/mcp</code> using <strong>Streamable HTTP</strong>.</p>
+<p>You can try it with the <a href="https://gofastmcp.com/docs/cli/client">FastMCP CLI</a>. Open another terminal in the same directory and list the available tools.</p>
+<div><pre><code>$ uv run fastmcp list http://127.0.0.1:8000/mcp
+
+Tools (1)
+
+  get_stock(item: str) -&gt; int
+    Get the number of units of an item in stock.
+</code></pre></div>
+
+<p>Now call <code>get_stock</code> with <code>item=plumbus</code>.</p>
+<div><pre><code>$ uv run fastmcp call http://127.0.0.1:8000/mcp get_stock item=plumbus
+
+{
+  "result": 5
+}
+</code></pre></div>
+
+<h2 id="use-the-same-function-in-your-api">Use the same function in your API<a href="#use-the-same-function-in-your-api" title="Permanent link">¶</a></h2>
+<p>For simple functions that don't use dependencies, you can use the same function as an MCP tool and a <em>path operation function</em>.</p>
+<p>In this example, we add <code>@app.get()</code> to <code>get_stock</code> and change the path of the MCP server with <code>app.mcp("/assistant")</code>.</p>
+<div><pre><code>from fastapi import FastAPI
+
+app = FastAPI()
+mcp = app.mcp("/assistant")
+
+stock = {"plumbus": 5, "portal-gun": 2}
+
+
+@mcp.tool
+@app.get("/items/{item}/stock")
+def get_stock(item: str) -&gt; int:
+    """Get the number of units of an item in stock."""
+    return stock.get(item, 0)
+</code></pre></div>
+<p>Now you can open <a href="http://127.0.0.1:8000/items/plumbus/stock">http://127.0.0.1:8000/items/plumbus/stock</a> in your browser and see <code>5</code>.</p>
+<p>To call the tool from your MCP client, use the new URL <code>http://127.0.0.1:8000/assistant</code>.</p>
+<p>The <em>path operation</em> appears in the <a href="http://127.0.0.1:8000/docs">interactive API docs</a>. MCP clients discover the tool directly from the MCP server.</p>
+<h2 id="dependencies-and-authentication">Dependencies and authentication<a href="#dependencies-and-authentication" title="Permanent link">¶</a></h2>
+<div>
+<p>Warning</p>
+<p>By default, anyone who can reach the MCP server can call its tools.</p>
+<p>FastAPI dependencies, including <a href="https://fastapi.tiangolo.com/tutorial/dependencies/global-dependencies/">global dependencies</a>, <strong>don't apply to MCP tools</strong>. For example, requiring authentication for <code>GET /items/{item}/stock</code> with a FastAPI dependency still leaves the <code>get_stock</code> tool open to MCP clients.</p>
+<p>If you declare a parameter with only FastAPI's <code>Depends()</code>, FastMCP could expose it as an argument that the MCP client can provide. For example, this could happen with a dependency that <a href="https://fastapi.tiangolo.com/tutorial/security/get-current-user/">gets the current user</a>.</p>
+</div>
+<p>To protect your MCP server, pass a <a href="https://gofastmcp.com/docs/servers/auth/authentication">FastMCP authentication provider</a> when you create it with <code>app.mcp(auth=...)</code>.</p>
+<h3 id="use-the-same-dependency-function">Use the same dependency function<a href="#use-the-same-dependency-function" title="Permanent link">¶</a></h3>
+<p><a href="https://gofastmcp.com/docs/servers/dependency-injection">FastMCP has its own <code>Depends()</code></a>. You can import it as <code>MCPDepends</code> and use it together with FastAPI's <code>Depends()</code> in the same <code>Annotated</code> type.</p>
+<p>For example, you can get the inventory for your store from a dependency called <code>get_inventory()</code>.</p>
+<div><pre><code>from typing import Annotated
+
+from fastapi import Depends, FastAPI
+from fastmcp.dependencies import Depends as MCPDepends
+
+app = FastAPI()
+mcp = app.mcp("/assistant")
+
+
+def get_inventory() -&gt; dict[str, int]:
+    return {"plumbus": 5, "portal-gun": 2}
+
+
+Inventory = Annotated[
+    dict[str, int],
+    Depends(get_inventory),
+    MCPDepends(get_inventory),
+]
+
+
+@mcp.tool
+@app.get("/items/{item}/stock")
+def get_stock(item: str, stock: Inventory) -&gt; int:
+    """Get the number of units of an item in stock."""
+    return stock.get(item, 0)
+</code></pre></div>
+<p>When you call the <em>path operation</em>, FastAPI uses <code>Depends(get_inventory)</code>. When you call the tool, FastMCP uses <code>MCPDepends(get_inventory)</code>.</p>
+<p>In both cases, the client only provides <code>item</code>. The return value of <code>get_inventory()</code> goes into the <code>stock</code> parameter.</p>
+<p>If your dependency has <a href="https://fastapi.tiangolo.com/tutorial/dependencies/sub-dependencies/">sub-dependencies</a>, make sure both FastAPI and FastMCP can resolve them too.</p>
+<h2 id="learn-more">Learn more<a href="#learn-more" title="Permanent link">¶</a></h2>
+<p>You can use the server returned by <code>app.mcp()</code> to add other MCP features, like <strong>resources</strong> and <strong>prompts</strong>. Learn more in the <a href="https://gofastmcp.com/docs/servers/server">FastMCP documentation</a>.</p>
+<h2 id="deploy-your-app">Deploy your app<a href="#deploy-your-app" title="Permanent link">¶</a></h2>
+<p>You can <a href="https://fastapi.tiangolo.com/deployment/">deploy your <strong>FastAPI</strong> app</a>, including its MCP server, just like any other FastAPI app.</p>
+<p>If you deploy your app on a public domain, set <code>FASTAPI_PUBLIC_URL</code> to your app's public URL, for example, <code>https://api.example.com</code>. This lets FastMCP accept requests for that host.</p>
+<p>If you deploy to <a href="https://fastapi.tiangolo.com/deployment/fastapicloud/">FastAPI Cloud</a>, <code>FASTAPI_PUBLIC_URL</code> is set automatically for you.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article></div>
