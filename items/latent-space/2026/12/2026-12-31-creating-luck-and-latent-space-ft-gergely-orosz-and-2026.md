@@ -15,7 +15,7 @@ remote_preview:
 extra:
   audio_type: audio/mpeg
   audio_url: https://podcasts.beehiiv.com/3967c1f2-cb97-4eb0-a5c0-21a1d2579408/01a15fdf-0e93-7e1a-880d-d73752a1f915/01a2ce05-ad66-75b9-b1f7-30f7b7935193/01a2ce05-aee6-7caa-bf9f-2434f8d7ae22.mp3
-  duration_seconds: 3339
+  duration_seconds: 3351
   thumbnail: https://i.ytimg.com/vi/P0NQudEu0XQ/maxresdefault.jpg
 ---
 
